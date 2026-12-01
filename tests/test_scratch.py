@@ -141,6 +141,29 @@ class ScratchTests(unittest.TestCase):
         self.assertEqual(report["pending"][0]["status"], "preserved")
         self.assertEqual((foreign / "keep").read_text(), "keep")
 
+    def test_readonly_files_and_subdirectories_are_cleaned_without_touching_symlink_targets(self):
+        selected = Path(self.session.allocate_scratch("readonly")["path"])
+        nested = selected / "cargo-cache" / "pack"
+        nested.mkdir(parents=True)
+        readonly_file = nested / "index.idx"
+        readonly_file.write_bytes(b"immutable")
+        external = self.state / "external-readonly"
+        external.mkdir(mode=0o700)
+        (external / "keep").write_text("keep")
+        (selected / "external-link").symlink_to(external, target_is_directory=True)
+        os.chmod(readonly_file, 0o444)
+        os.chmod(nested, 0o500)
+        os.chmod(selected / "cargo-cache", 0o555)
+        os.chmod(external, 0o500)
+        try:
+            completion = self.session.complete(outcome="done", request_id="readonly-finish")
+            self.assertFalse(selected.exists())
+            self.assertEqual(completion["scratch_cleanup"]["pending"], [])
+            self.assertEqual(external.stat().st_mode & 0o777, 0o500)
+            self.assertEqual((external / "keep").read_text(), "keep")
+        finally:
+            os.chmod(external, 0o700)
+
     def test_interrupted_publication_keeps_a_recoverable_ownership_intent(self):
         original = self.session._save
         calls = 0

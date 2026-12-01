@@ -168,6 +168,37 @@ def visible_process_users(selected: Path) -> list[int]:
     return sorted(users)
 
 
+def _make_owned_dirs_writable(selected: Path) -> None:
+    """Restore owner rwx on read-only owned subdirectories without following symlinks."""
+    uid = os.getuid()
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+    def walk(dir_fd: int) -> None:
+        metadata = os.fstat(dir_fd)
+        if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != uid:
+            return
+        if (metadata.st_mode & 0o700) != 0o700:
+            os.fchmod(dir_fd, (metadata.st_mode & 0o7777) | 0o700)
+        for name in os.listdir(dir_fd):
+            try:
+                entry = os.lstat(name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != uid:
+                continue
+            child_fd = os.open(name, flags, dir_fd=dir_fd)
+            try:
+                walk(child_fd)
+            finally:
+                os.close(child_fd)
+
+    root_fd = os.open(selected, flags)
+    try:
+        walk(root_fd)
+    finally:
+        os.close(root_fd)
+
+
 def release(state_dir: Path, session_id: str, record: dict[str, Any]) -> dict[str, Any]:
     """Delete only a matching owned workspace; preserve unexpected state."""
     try:
@@ -184,6 +215,7 @@ def release(state_dir: Path, session_id: str, record: dict[str, Any]) -> dict[st
             raise ValueError("safe directory removal is unavailable on this platform")
         # Verify again immediately before the symlink-resistant removal.
         verify(state_dir, session_id, record)
+        _make_owned_dirs_writable(selected)
         shutil.rmtree(selected)
         return {**record, "status": "released", "reason": "removed-owned-workspace"}
     except (OSError, ValueError) as error:
