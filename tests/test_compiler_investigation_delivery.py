@@ -542,6 +542,99 @@ class CompilerInvestigationDeliveryTests(unittest.TestCase):
         self.assertEqual(ci["self_hosted"]["generation"], "gen3_17e820c")
         self.assertEqual(ci["self_hosted"]["capacity_pressure"]["level"], "critical")
 
+    def test_compact_self_hosted_distinguishes_behavioral_structural_and_gen4_readiness(self) -> None:
+        from mncs_env import diagnostics
+        doc = {
+            "status": "executed",
+            "freshness": "current",
+            "delivery_completeness": "complete",
+            "compiler_provenance": {"compiler": "mncs.compiler.vm_emit.v1::compile_and_emit_project_vm_callable"},
+            "bootstrap_status": {
+                "verified_fixed_point_generations": [{"generation": "gen3_17e820c", "digest_verified": True}],
+                "latest_verified_self_hosted_generation": {"generation": "gen3_17e820c", "digest_verified": True},
+                "production_family_parity": {
+                    "selected_conformance_generation": "gen3_17e820c",
+                    "digest_verified": True,
+                    "coverage": {"cli-dispatch": "PASS"},
+                    "production_module_coverage": {
+                        "workspace_total_production_modules": 120,
+                        "cumulative_behaviorally_verified_modules": 42,
+                        "behaviorally_verified_by_repository": {"mncs-stdlib": 25, "mncs-test": 8},
+                    },
+                    "accumulated_compiler_corrections_since_latest_generation": [
+                        "view_bounded_sequence_repeat_literal",
+                        "byte_bitwise_binary_ops",
+                    ],
+                    "gen4_readiness": {
+                        "status": "ready_for_dedicated_rebuild",
+                        "manifest_sha256": "deadbeef" * 8,
+                        "total_pages": 2478,
+                        "decl_pages": 921,
+                        "pending_corrections": 3,
+                    },
+                    "outstanding_discrepancies": [{"target": "debug-diagnostic-coherence"}],
+                    "canonical_compiler_promotion_claimed": False,
+                },
+                "self_hosted_comparison": {
+                    "present": True,
+                    "total_comparisons": 5,
+                    "behavioral_matched": 2,
+                    "structural_matched": 1,
+                    "matched": 2,
+                    "matched_negative": 1,
+                    "discrepancies": 0,
+                    "stale_entries": 1,
+                    "unavailable_evidence": 1,
+                },
+            },
+        }
+        capsule = diagnostics._compact_compiler_investigation(doc, reused=False)
+        sh = capsule["self_hosted"]
+        self.assertEqual(sh["comparison_behavioral"], 2)
+        self.assertEqual(sh["comparison_structural"], 1)
+        self.assertEqual(sh["comparison_negative"], 1)
+        self.assertEqual(sh["comparison_stale"], 2)
+        self.assertEqual(sh["verified_modules"], 42)
+        self.assertEqual(sh["total_modules"], 120)
+        self.assertEqual(sh["production_coverage_by_repo"]["mncs-stdlib"], 25)
+        self.assertEqual(sh["candidate_corrections_pending"], [
+            "view_bounded_sequence_repeat_literal",
+            "byte_bitwise_binary_ops",
+        ])
+        self.assertEqual(sh["gen4_readiness"]["status"], "ready_for_dedicated_rebuild")
+        self.assertEqual(sh["gen4_readiness"]["decl_pages"], 921)
+
+    def test_workspace_verification_state_cache_hydrates_across_sessions(self) -> None:
+        from mncs_env import verification
+
+        class _FakeSession:
+            def __init__(self, state_dir: Path, ws: Path, snap: dict) -> None:
+                self.state_dir = state_dir
+                self.snapshot = snap
+                self.snapshot.setdefault("workspace", {"root": str(ws)})
+
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td) / "state"
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            s1 = _FakeSession(state_dir, ws, {})
+            verification._save_workspace_verification_rows(s1, {
+                "obs.a": {"verdict": "PASS", "evidence": {"subject_identity": "abc"}},
+            })
+            # Fresh session in the same state_dir & workspace hydrates obs.a
+            s2 = _FakeSession(state_dir, ws, {})
+            rows2 = verification._state_rows(s2)
+            self.assertIn("obs.a", rows2)
+            self.assertEqual(rows2["obs.a"]["verdict"], "PASS")
+            # Session-local state overrides cached value
+            s3 = _FakeSession(state_dir, ws, {
+                "verification_state": {"obs.a": {"verdict": "FAIL"}},
+            })
+            self.assertEqual(verification._state_rows(s3)["obs.a"]["verdict"], "FAIL")
+            # Isolated state_dir does NOT see rows from another state_dir
+            s4 = _FakeSession(Path(td) / "other_state", ws, {})
+            self.assertEqual(verification._state_rows(s4), {})
+
 
 if __name__ == "__main__":
     unittest.main()

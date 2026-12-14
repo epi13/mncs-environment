@@ -891,9 +891,63 @@ def _empty_current(*, include_closure: bool = False) -> dict[str, Any]:
     return row
 
 
+def _workspace_verification_cache_path(session) -> Path | None:
+    """Workspace-scoped shared verification state cache inside session.state_dir.
+
+    Every hydrated row is still independently validated against freshly measured
+    workspace/closure/toolchain/definition digests by mncs-test's coherence
+    evaluator; any change marks the obligation stale and queues re-execution.
+    """
+    state_dir = getattr(session, "state_dir", None)
+    workspace_root = _workspace_root(session)
+    if state_dir is None or workspace_root is None:
+        return None
+    try:
+        base = Path(state_dir)
+        ws_key = digest_hex({"workspace": str(workspace_root.resolve())})[:16]
+        return base / "verification-state-cache" / f"{ws_key}.json"
+    except OSError:
+        return None
+
+
+def _load_workspace_verification_rows(session) -> dict[str, dict[str, Any]]:
+    path = _workspace_verification_cache_path(session)
+    if path is None or not path.is_file():
+        return {}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        rows = doc.get("rows") if isinstance(doc, dict) else None
+        if isinstance(rows, dict):
+            return {str(k): dict(v) for k, v in rows.items() if isinstance(v, dict)}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _save_workspace_verification_rows(session, rows: dict[str, dict[str, Any]]) -> None:
+    path = _workspace_verification_cache_path(session)
+    if path is None or not rows:
+        return
+    try:
+        merged = _load_workspace_verification_rows(session)
+        merged.update(rows)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps({"schema_version": "mncs.environment.verification-state-cache/1", "updated_at": utcnow(), "rows": merged}, sort_keys=True),
+            encoding="utf-8",
+        )
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
 def _state_rows(session) -> dict[str, dict[str, Any]]:
+    merged = _load_workspace_verification_rows(session)
     rows = session.snapshot.get("verification_state")
-    return dict(rows) if isinstance(rows, dict) else {}
+    if isinstance(rows, dict):
+        merged.update(rows)
+    return merged
 
 
 def session_binding(session, capability: str) -> dict[str, Any] | None:
@@ -1438,6 +1492,7 @@ def _finish(session, started: str, clock_started: float,
     summary["elapsed_seconds"] = round(time.monotonic() - clock_started, 3)
     if failure is None:
         session.snapshot["verification_state"] = rows
+        _save_workspace_verification_rows(session, rows)
     history = list(session.snapshot.get("verification_history") or [])
     history.append({"at": utcnow(), "mode": mode, "summary": dict(summary),
                     "evidence_ref": evidence_ref})

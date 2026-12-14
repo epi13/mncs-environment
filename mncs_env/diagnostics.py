@@ -701,9 +701,36 @@ def _compact_compiler_investigation(
                 pf.get("canonical_compiler_promotion_claimed", False) if isinstance(pf, dict) else False
             ),
         }
+        if isinstance(pf, dict):
+            pmc = pf.get("production_module_coverage")
+            if isinstance(pmc, dict):
+                by_repo = pmc.get("behaviorally_verified_by_repository") or pmc.get("cumulative_behaviorally_verified_by_repository")
+                if isinstance(by_repo, dict) and by_repo:
+                    sh_summary["production_coverage_by_repo"] = by_repo
+                if pmc.get("cumulative_behaviorally_verified_modules") is not None:
+                    sh_summary["verified_modules"] = int(pmc["cumulative_behaviorally_verified_modules"])
+                if pmc.get("workspace_total_production_modules") is not None:
+                    sh_summary["total_modules"] = int(pmc["workspace_total_production_modules"])
+            pending_corr = pf.get("accumulated_compiler_corrections_since_latest_generation")
+            if isinstance(pending_corr, list) and pending_corr:
+                sh_summary["candidate_corrections_pending"] = [str(c) for c in pending_corr[:8]]
+            gen4 = pf.get("gen4_readiness")
+            if isinstance(gen4, dict):
+                sh_summary["gen4_readiness"] = {
+                    k: gen4[k] for k in ("status", "manifest_sha256", "total_pages", "decl_pages", "pending_corrections")
+                    if k in gen4
+                }
         if isinstance(sh_comp, dict) and sh_comp.get("present"):
-            sh_summary["comparison_matched"] = int(sh_comp.get("matched", 0)) + int(sh_comp.get("matched_negative", 0))
+            beh = int(sh_comp.get("behavioral_matched", sh_comp.get("matched", 0)))
+            struct = int(sh_comp.get("structural_matched", 0))
+            neg = int(sh_comp.get("matched_negative", 0))
+            stale = int(sh_comp.get("stale_entries", 0)) + int(sh_comp.get("unavailable_evidence", 0))
+            sh_summary["comparison_behavioral"] = beh
+            sh_summary["comparison_structural"] = struct
+            sh_summary["comparison_negative"] = neg
+            sh_summary["comparison_matched"] = beh + neg
             sh_summary["comparison_discrepancies"] = int(sh_comp.get("discrepancies", 0))
+            sh_summary["comparison_stale"] = stale
             sh_summary["comparison_total"] = int(sh_comp.get("total_comparisons", 0))
         if cap_compact is not None:
             sh_summary["capacity_pressure"] = cap_compact
