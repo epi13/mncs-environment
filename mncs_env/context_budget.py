@@ -66,7 +66,7 @@ def _retain_compiler_investigation(key: str, block: dict, handle: dict, limit: i
         ) if name in investigation
     }
     result = {**handle, "compiler_investigation": compact}
-    optional = ("diagnosis", "measurements", "declaration", "bootstrap", "providers")
+    optional = ("self_hosted", "diagnosis", "measurements", "declaration", "bootstrap", "providers")
     if len(canonical_bytes(result)) > limit:
         # Successful investigations use the smaller healthy budget. Keep the
         # producer, target, revision and phase even when the full provenance
@@ -86,7 +86,7 @@ def _retain_compiler_investigation(key: str, block: dict, handle: dict, limit: i
             }
         if len(canonical_bytes(result)) > limit:
             return handle
-        optional = ("declaration", "measurements", "diagnosis", "delivery_completeness",
+        optional = ("self_hosted", "declaration", "measurements", "diagnosis", "delivery_completeness",
                     "unavailable_providers", "invalidated_reasons", "bootstrap", "providers")
     for name in optional:
         if name in investigation:

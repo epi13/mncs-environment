@@ -605,8 +605,10 @@ def _compiler_investigation_epoch(session) -> dict[str, Any] | None:
         "checkout": str(checkout),
         "head": verification_module.repo_revision(checkout),
         "emitter_sha": _file_sha(str(checkout / "src/compiler/vm_emit.mncs")),
+        "decl_sha": _file_sha(str(checkout / "src/compiler/decl.mncs")),
         "matrix_sha": _file_sha(str(checkout / "evidence/SELF-HOST-MATRIX.json")),
         "cache_sha": _file_sha(str(cache_path)),
+        "comparison_cache_sha": _file_sha(str(checkout / ".mncs/cache/self-hosted-comparison-cache.json")),
         "covered_sources": covered_sources,
         "siblings": _sibling_provider_statuses(session),
     }
@@ -657,6 +659,55 @@ def _compact_compiler_investigation(
             "missing_rebuild_evidence_count": missing_count,
         },
     }
+    vgens = boot.get("verified_fixed_point_generations")
+    latest_gen = boot.get("latest_verified_self_hosted_generation")
+    pf = boot.get("production_family_parity")
+    sh_comp = boot.get("self_hosted_comparison")
+    mp = boot.get("module_capacity_pressure")
+    if any(isinstance(x, (dict, list)) for x in (vgens, latest_gen, pf, sh_comp, mp)):
+        verified_count = (
+            sum(1 for g in vgens if isinstance(g, dict) and g.get("digest_verified"))
+            if isinstance(vgens, list) else 0
+        )
+        sel_gen = None
+        if isinstance(pf, dict) and pf.get("selected_conformance_generation"):
+            sel_gen = pf.get("selected_conformance_generation")
+        elif isinstance(latest_gen, dict):
+            sel_gen = latest_gen.get("generation")
+        pf_disc = pf.get("outstanding_discrepancies", []) if isinstance(pf, dict) else []
+        disc_targets = [
+            str(d.get("target")) for d in pf_disc if isinstance(d, dict) and d.get("target")
+        ][:6]
+        high_mod = mp.get("highest_pressure_module") if isinstance(mp, dict) else None
+        cap_compact = None
+        if isinstance(high_mod, dict):
+            cap_compact = {
+                "module": high_mod.get("module_file"),
+                "pages": high_mod.get("pages_1024"),
+                "ceiling": high_mod.get("per_module_ceiling"),
+                "headroom": high_mod.get("headroom_pages"),
+                "level": high_mod.get("pressure_level"),
+            }
+        sh_summary: dict[str, Any] = {
+            "generation": sel_gen,
+            "verified_generations": verified_count,
+            "digest_verified": bool(
+                (isinstance(latest_gen, dict) and latest_gen.get("digest_verified"))
+                or (isinstance(pf, dict) and pf.get("digest_verified"))
+            ),
+            "parity_targets": len(pf.get("coverage") or {}) if isinstance(pf, dict) else 0,
+            "outstanding_discrepancies": disc_targets,
+            "canonical_promotion_claimed": bool(
+                pf.get("canonical_compiler_promotion_claimed", False) if isinstance(pf, dict) else False
+            ),
+        }
+        if isinstance(sh_comp, dict) and sh_comp.get("present"):
+            sh_summary["comparison_matched"] = int(sh_comp.get("matched", 0)) + int(sh_comp.get("matched_negative", 0))
+            sh_summary["comparison_discrepancies"] = int(sh_comp.get("discrepancies", 0))
+            sh_summary["comparison_total"] = int(sh_comp.get("total_comparisons", 0))
+        if cap_compact is not None:
+            sh_summary["capacity_pressure"] = cap_compact
+        capsule["self_hosted"] = sh_summary
     if isinstance(prov.get("artifact_id"), str):
         capsule["provenance"]["artifact_id"] = prov["artifact_id"]
     if doc.get("invalidated_reasons"):

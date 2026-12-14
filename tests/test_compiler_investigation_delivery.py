@@ -468,6 +468,80 @@ class CompilerInvestigationDeliveryTests(unittest.TestCase):
             self.assertIn("mncs-compiler:selected-callable-diagnosis", ci["unavailable_providers"])
             self.assertEqual(ci["bootstrap"]["stage1_to_stage2_rebuild"], "UNKNOWN")
 
+    def test_compact_budget_retains_self_hosted_status_and_capacity_pressure(self):
+        from mncs_env import context_budget, diagnostics
+
+        doc = {
+            "status": "executed",
+            "freshness": "current",
+            "reused": False,
+            "delivery_completeness": "complete",
+            "unavailable_providers": [],
+            "compiler_provenance": {
+                "compiler": "mncs.compiler.vm_emit.v1::compile_and_emit_project_vm_callable",
+                "compiler_revision": "4218ec71d74b",
+                "selected_target": "mncs:0.2:function:mncs.cli.app.v1::dispatch",
+                "last_completed_phase": "execution",
+                "failing_phase": None,
+            },
+            "bootstrap_status": {
+                "stage1_to_stage2_rebuild": "PASS_BYTE_IDENTICAL_FIXED_POINT",
+                "stage1_claimed": True,
+                "stage2_claimed": True,
+                "verified_fixed_point_generations": [
+                    {"generation": "gen1", "digest_verified": True},
+                    {"generation": "gen2", "digest_verified": True},
+                    {"generation": "gen3_17e820c", "digest_verified": True},
+                ],
+                "latest_verified_self_hosted_generation": {
+                    "generation": "gen3_17e820c",
+                    "digest_verified": True,
+                },
+                "production_family_parity": {
+                    "selected_conformance_generation": "gen3_17e820c",
+                    "digest_verified": True,
+                    "coverage": {"cli-dispatch": "PASS", "env-doctor-unavailable": "PASS"},
+                    "outstanding_discrepancies": [{"target": "debug-diagnostic-coherence"}],
+                    "canonical_compiler_promotion_claimed": False,
+                },
+                "self_hosted_comparison": {
+                    "present": True,
+                    "total_comparisons": 4,
+                    "matched": 3,
+                    "matched_negative": 1,
+                    "discrepancies": 0,
+                },
+                "module_capacity_pressure": {
+                    "highest_pressure_module": {
+                        "module_file": "src/compiler/decl.mncs",
+                        "pages_1024": 987,
+                        "per_module_ceiling": 1024,
+                        "headroom_pages": 37,
+                        "pressure_level": "critical",
+                    },
+                },
+            },
+        }
+        capsule = diagnostics._compact_compiler_investigation(doc, reused=False)
+        self.assertIn("self_hosted", capsule)
+        sh = capsule["self_hosted"]
+        self.assertEqual(sh["generation"], "gen3_17e820c")
+        self.assertEqual(sh["verified_generations"], 3)
+        self.assertTrue(sh["digest_verified"])
+        self.assertEqual(sh["comparison_matched"], 4)
+        self.assertEqual(sh["outstanding_discrepancies"], ["debug-diagnostic-coherence"])
+        self.assertEqual(sh["capacity_pressure"]["level"], "critical")
+
+        # Verify compact budget retains self_hosted even under tight healthy diagnostic budget
+        handle = {"budgeted": True, "digest": "abc", "evidence": "ev.json", "summary": {}}
+        retained = context_budget._retain_compiler_investigation(
+            "diagnostic", {"compiler_investigation": capsule}, handle, 1024,
+        )
+        ci = retained["compiler_investigation"]
+        self.assertIn("self_hosted", ci)
+        self.assertEqual(ci["self_hosted"]["generation"], "gen3_17e820c")
+        self.assertEqual(ci["self_hosted"]["capacity_pressure"]["level"], "critical")
+
 
 if __name__ == "__main__":
     unittest.main()
