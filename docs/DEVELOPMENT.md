@@ -86,10 +86,10 @@ family root or modify foreign working trees. Entry regressions use fresh
 CLI processes, both persistence backends, read-only health, selected roots,
 failure recovery, and observable provider contracts.
 
-GitHub Actions runs the test suite on Python 3.11, 3.12, and 3.13 for pushes
-and pull requests. After the matrix passes, its proof job checks out Atlas and
-Language beside Environment and runs both isolated provider/lifecycle proofs
-on Python 3.12.
+GitHub Actions runs the test suite on Python 3.11, 3.12, and 3.13 for
+pull requests and pushes to `main`. After the matrix passes, its proof job
+checks out Atlas and Language beside Environment and runs both isolated
+provider/lifecycle proofs on Python 3.12.
 
 Prefer end-to-end architectural proofs over large amounts of isolated scaffolding.
 
