@@ -11,7 +11,9 @@ A branch retires only when every precondition holds:
 
 * its tip is reachable from the canonical ref (default
   ``origin/main``) or contributes no unique patch (``git cherry`` is
-  empty of ``+`` lines, covering squash/rebase delivery);
+  empty of ``+`` lines, covering patch-equivalent rebases); or the caller
+  supplies an exact squash-merge commit on the canonical ref whose sole
+  parent is the branch's merge base and whose tree matches the tip;
 * it is not checked out in any worktree;
 * it is not a canonical branch name (``main``/``master``);
 * no *other* session holds a live claim on the repository.
@@ -36,6 +38,7 @@ verification.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from datetime import datetime, timezone
@@ -47,6 +50,7 @@ from .identity import digest_hex
 
 CANONICAL_BRANCHES = ("main", "master")
 DEFAULT_CANONICAL_REF = "origin/main"
+SQUASH_CANDIDATE_HISTORY_LIMIT = 4096
 
 
 class RetireError(Exception):
@@ -370,6 +374,97 @@ def cherry_unique_count(repo: Path, canonical: str, branch: str) -> int | None:
     return sum(1 for line in completed.stdout.splitlines() if line.startswith("+"))
 
 
+def _squash_merge_proof(
+    repo: Path,
+    branch: str,
+    canonical: str,
+    squash_merge_commit: str,
+) -> dict[str, Any]:
+    """Verify explicit evidence that a branch was squash-merged unchanged.
+
+    A matching tree alone is insufficient: the supplied immutable commit must
+    be on the canonical history, be a non-empty single-parent commit directly
+    on the branch's merge base, and preserve the exact branch-tip tree.
+    """
+    if not isinstance(squash_merge_commit, str) or not re.fullmatch(
+        r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", squash_merge_commit,
+    ):
+        return {"verified": False, "reason": "squash-merge evidence must be a full commit SHA"}
+    resolved = _git(
+        repo, "rev-parse", "--verify", "--quiet", "--end-of-options",
+        f"{squash_merge_commit}^{{commit}}",
+    )
+    if resolved.returncode != 0:
+        return {"verified": False, "reason": "squash-merge commit is unavailable"}
+    commit = resolved.stdout.strip()
+    if not is_reachable(repo, commit, canonical):
+        return {
+            "verified": False,
+            "reason": f"squash-merge commit {commit} is not reachable from {canonical}",
+        }
+    parents = _git(repo, "rev-list", "--parents", "-n", "1", commit)
+    if parents.returncode != 0:
+        return {"verified": False, "reason": "squash-merge commit parentage is unavailable"}
+    parent_fields = parents.stdout.split()
+    if len(parent_fields) != 2:
+        return {
+            "verified": False,
+            "reason": "squash-merge evidence must name a single-parent commit",
+        }
+    merge_base = _git(repo, "merge-base", branch, canonical)
+    if merge_base.returncode != 0:
+        return {"verified": False, "reason": "branch merge base is unavailable"}
+    if parent_fields[1] != merge_base.stdout.strip():
+        return {
+            "verified": False,
+            "reason": "squash-merge commit is not directly based on the branch merge base",
+        }
+    branch_tree = _git(repo, "rev-parse", "--verify", "--quiet", f"{branch}^{{tree}}")
+    merge_tree = _git(repo, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}")
+    parent_tree = _git(
+        repo, "rev-parse", "--verify", "--quiet", f"{parent_fields[1]}^{{tree}}",
+    )
+    if any(item.returncode != 0 for item in (branch_tree, merge_tree, parent_tree)):
+        return {"verified": False, "reason": "squash-merge tree evidence is unavailable"}
+    if merge_tree.stdout.strip() == parent_tree.stdout.strip():
+        return {"verified": False, "reason": "squash-merge commit contains no tree change"}
+    if branch_tree.stdout.strip() != merge_tree.stdout.strip():
+        return {"verified": False, "reason": "squash-merge tree does not match the branch tip"}
+    return {
+        "verified": True,
+        "commit": commit,
+        "reason": (
+            f"squash-merge commit {commit} on {canonical} exactly preserves "
+            "the branch tip tree"
+        ),
+    }
+
+
+def _canonical_squash_candidate_index(
+    repo: Path,
+    canonical: str,
+) -> tuple[dict[tuple[str, str], str] | None, str]:
+    """Index bounded one-parent canonical commits by parent and final tree."""
+    completed = _git(
+        repo, "log", f"--max-count={SQUASH_CANDIDATE_HISTORY_LIMIT}",
+        "--format=%H%x00%P%x00%T", canonical,
+    )
+    if completed.returncode != 0:
+        return None, "unavailable"
+    lines = [line for line in completed.stdout.splitlines() if line]
+    index: dict[tuple[str, str], str] = {}
+    for line in lines:
+        parts = line.split("\x00")
+        if len(parts) != 3:
+            continue
+        commit, parents, tree = parts
+        parent_list = parents.split()
+        if len(parent_list) == 1:
+            index.setdefault((parent_list[0], tree), commit)
+    status = "bounded" if len(lines) >= SQUASH_CANDIDATE_HISTORY_LIMIT else "complete"
+    return index, status
+
+
 def worktree_clean(repo: Path, path: Path) -> bool:
     return _worktree_status(repo, path)["clean"] is True
 
@@ -455,11 +550,17 @@ def _checkout_claimed(blockers: list[dict[str, Any]], checkout: str) -> bool:
 
 
 def _branch_topology(repo: Path, branch: str, branches: dict[str, str],
-                     canonical: str) -> dict[str, Any]:
+                     canonical: str, *,
+                     squash_merge_commit: str | None = None) -> dict[str, Any]:
     """Judge merged-ness only (existence and checkouts are judged by callers)."""
     if not canonical_resolves(repo, canonical):
         return {"retireable": False,
                 "reason": f"canonical ref {canonical} does not resolve; refusing to judge"}
+    if squash_merge_commit is not None:
+        proof = _squash_merge_proof(repo, branch, canonical, squash_merge_commit)
+        if not proof["verified"]:
+            return {"retireable": False, "reason": proof["reason"]}
+        return {"retireable": True, "reason": proof["reason"]}
     tip = branches[branch]
     if not is_reachable(repo, tip, canonical):
         unique = cherry_unique_count(repo, canonical, branch)
@@ -489,6 +590,7 @@ def _checkout_paths(
 def branch_assessment(repo: Path, branch: str, *, canonical: str = DEFAULT_CANONICAL_REF,
                       claim_records: list[dict[str, Any]] | None = None,
                       requesting_session: str | None = None,
+                      squash_merge_commit: str | None = None,
                       sandbox_root: Path | None = None,
                       execution_root: Path | None = None) -> dict[str, Any]:
     """Judge one branch; never mutates. Returns ``{"retireable": bool, "reason": str}``."""
@@ -505,7 +607,10 @@ def branch_assessment(repo: Path, branch: str, *, canonical: str = DEFAULT_CANON
     if checked_out:
         return {"retireable": False,
                 "reason": f"checked out at {checked_out[0]}"}
-    topology = _branch_topology(repo, branch, branches, canonical)
+    topology = _branch_topology(
+        repo, branch, branches, canonical,
+        squash_merge_commit=squash_merge_commit,
+    )
     if not topology["retireable"]:
         return topology
     blockers = _repo_claims(claim_records or [], repo.name, requesting_session)
@@ -513,13 +618,14 @@ def branch_assessment(repo: Path, branch: str, *, canonical: str = DEFAULT_CANON
         holders = sorted({str(item.get("consumer_id", "?")) for item in blockers})
         return {"retireable": False,
                 "reason": f"live claims by other sessions: {', '.join(holders)}"}
-    return {"retireable": True, "reason": "merged into " + canonical}
+    return {"retireable": True, "reason": topology["reason"]}
 
 
 def worktree_assessment(repo: Path, path: str | Path, *,
                         canonical: str = DEFAULT_CANONICAL_REF,
                         claim_records: list[dict[str, Any]] | None = None,
                         requesting_session: str | None = None,
+                        squash_merge_commit: str | None = None,
                         sandbox_root: Path | None = None,
                         execution_root: Path | None = None) -> dict[str, Any]:
     """Judge one worktree; never mutates."""
@@ -564,6 +670,7 @@ def worktree_assessment(repo: Path, path: str | Path, *,
         claim_records or [], requesting_session,
         path_available=True,
         clean=status["clean"],
+        squash_merge_commit=squash_merge_commit,
     )
     verdict["status"] = "assessed"
     return verdict
@@ -574,6 +681,7 @@ def _assess_registered_worktree(
     branches: dict[str, str], main: Path | None, canonical: str,
     claim_records: list[dict[str, Any]], requesting_session: str | None,
     *, path_available: bool, clean: bool,
+    squash_merge_commit: str | None = None,
     topology_cache: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Apply the retirement contract to one already observed checkout."""
@@ -591,6 +699,7 @@ def _assess_registered_worktree(
         return {"retireable": False,
                 "reason": f"canonical ref {canonical} does not resolve; refusing to judge"}
     branch = row.get("branch")
+    topology: dict[str, Any] | None = None
     if branch is None:
         if not row.get("head") or not is_reachable(repo, str(row["head"]), canonical):
             return {"retireable": False,
@@ -607,8 +716,13 @@ def _assess_registered_worktree(
         if str(branch) not in branches:
             return {"retireable": False,
                     "reason": f"attached branch {branch} has no local ref"}
-        topology = ((topology_cache or {}).get(str(branch))
-                    or _branch_topology(repo, str(branch), branches, canonical))
+        topology = (
+            (topology_cache or {}).get(str(branch))
+            if squash_merge_commit is None else None
+        ) or _branch_topology(
+            repo, str(branch), branches, canonical,
+            squash_merge_commit=squash_merge_commit,
+        )
         if not topology["retireable"]:
             return {"retireable": False,
                     "reason": f"attached branch {branch}: {topology['reason']}"}
@@ -617,13 +731,18 @@ def _assess_registered_worktree(
         holders = sorted({str(item.get("consumer_id", "?")) for item in blockers})
         return {"retireable": False,
                 "reason": f"live claims by other sessions: {', '.join(holders)}"}
-    return {"retireable": True, "reason": "clean and free of conflicting live claims"}
+    branch_reason = topology.get("reason") if isinstance(topology, dict) else None
+    reason = "clean and free of conflicting live claims"
+    if isinstance(branch_reason, str) and branch_reason.startswith("squash-merge commit "):
+        reason += "; " + branch_reason
+    return {"retireable": True, "reason": reason}
 
 
 def retire_branch(repo: Path, branch: str, *, canonical: str = DEFAULT_CANONICAL_REF,
                   claim_records: list[dict[str, Any]] | None = None,
                   requesting_session: str | None = None,
                   dry_run: bool = False,
+                  squash_merge_commit: str | None = None,
                   sandbox_root: Path | None = None,
                   execution_root: Path | None = None,
                   expected_head: str | None = None) -> dict[str, Any]:
@@ -631,14 +750,18 @@ def retire_branch(repo: Path, branch: str, *, canonical: str = DEFAULT_CANONICAL
     verdict = branch_assessment(repo, branch, canonical=canonical,
                                 claim_records=claim_records,
                                 requesting_session=requesting_session,
+                                squash_merge_commit=squash_merge_commit,
                                 sandbox_root=sandbox_root,
                                 execution_root=execution_root)
     if not verdict["retireable"]:
         return {"target": branch, "kind": "branch", "retired": False,
                 "reason": verdict["reason"], "dry_run": dry_run}
     if dry_run:
+        reason = "dry run: would delete"
+        if squash_merge_commit is not None:
+            reason += "; " + verdict["reason"]
         return {"target": branch, "kind": "branch", "retired": False,
-                "reason": "dry run: would delete", "dry_run": True}
+                "reason": reason, "dry_run": True}
     current_head = local_branches(Path(repo)).get(branch)
     if expected_head is not None and current_head != expected_head:
         return {"target": branch, "kind": "branch", "retired": False,
@@ -668,6 +791,7 @@ def retire_worktree(repo: Path, path: str | Path, *,
                     claim_records: list[dict[str, Any]] | None = None,
                     requesting_session: str | None = None,
                     dry_run: bool = False,
+                    squash_merge_commit: str | None = None,
                     sandbox_root: Path | None = None,
                     execution_root: Path | None = None,
                     expected_identity: str | None = None) -> dict[str, Any]:
@@ -675,6 +799,7 @@ def retire_worktree(repo: Path, path: str | Path, *,
     verdict = worktree_assessment(repo, path, canonical=canonical,
                                   claim_records=claim_records,
                                   requesting_session=requesting_session,
+                                  squash_merge_commit=squash_merge_commit,
                                   sandbox_root=sandbox_root,
                                   execution_root=execution_root)
     if not verdict["retireable"]:
@@ -682,9 +807,12 @@ def retire_worktree(repo: Path, path: str | Path, *,
                 "status": verdict.get("status", "assessed"),
                 "reason": verdict["reason"], "dry_run": dry_run}
     if dry_run:
+        reason = "dry run: would remove"
+        if squash_merge_commit is not None:
+            reason += "; " + verdict["reason"]
         return {"target": str(path), "kind": "worktree", "retired": False,
                 "status": "would-retire",
-                "reason": "dry run: would remove", "dry_run": True}
+                "reason": reason, "dry_run": True}
     if expected_identity is not None:
         current = retirement_target_state(
             repo, "worktree", str(path),
@@ -1073,11 +1201,16 @@ def inventory_repository(
     )
 
     branch_facts: dict[str, dict[str, Any]] = {}
+    squash_index_attempted = False
+    squash_candidate_index: dict[tuple[str, str], str] | None = None
+    squash_candidate_scan_status = "not-requested"
     for branch, head in branches.items():
         behind_count = ahead_count = unique_count = None
         reachable: bool | None = None
         canonical_is_ancestor: bool | None = None
         paths_at_tip: list[str] = []
+        squash_merge_candidate_commit: str | None = None
+        branch_squash_scan_status = "not-applicable"
         if canonical_ok:
             relation = _git(repo, "rev-list", "--left-right", "--count",
                             f"{canonical}...{branch}")
@@ -1094,7 +1227,38 @@ def inventory_repository(
                     # evidence-only branches as well.
                     if ahead_count > 0:
                         paths_at_tip = _commit_paths(repo, head)
-            if reachable is None:
+            if (reachable is False and unique_count is not None and unique_count > 0):
+                if not squash_index_attempted:
+                    squash_candidate_index, squash_candidate_scan_status = (
+                        _canonical_squash_candidate_index(repo, canonical)
+                    )
+                    squash_index_attempted = True
+                branch_squash_scan_status = squash_candidate_scan_status
+                if squash_candidate_index is not None:
+                    merge_base = _git(repo, "merge-base", branch, canonical)
+                    branch_tree = _git(
+                        repo, "rev-parse", "--verify", "--quiet", f"{branch}^{{tree}}",
+                    )
+                    if merge_base.returncode == 0 and branch_tree.returncode == 0:
+                        candidate = squash_candidate_index.get((
+                            merge_base.stdout.strip(), branch_tree.stdout.strip(),
+                        ))
+                        if candidate:
+                            proof = _squash_merge_proof(
+                                repo, branch, canonical, candidate,
+                            )
+                            if proof["verified"]:
+                                squash_merge_candidate_commit = str(proof["commit"])
+            if squash_merge_candidate_commit is not None:
+                topology = {
+                    "retireable": False,
+                    "reason": (
+                        f"squash-merge candidate {squash_merge_candidate_commit} "
+                        "matches the branch base and tip tree; verify merged-PR "
+                        "state before retirement"
+                    ),
+                }
+            elif reachable is None:
                 topology = {"retireable": False,
                             "reason": f"cannot compare branch with {canonical}"}
             elif not reachable and unique_count is None:
@@ -1122,6 +1286,8 @@ def inventory_repository(
             "behind_count": behind_count,
             "ahead_count": ahead_count,
             "unique_patch_commit_count": unique_count,
+            "squash_merge_candidate_commit": squash_merge_candidate_commit,
+            "squash_merge_candidate_scan_status": branch_squash_scan_status,
             "evidence_paths_at_tip": evidence_at_tip,
             "evidence_only_tip": evidence_only_tip,
         }
@@ -1290,6 +1456,13 @@ def inventory_repository(
         elif own_claims:
             classification = "active-and-owned"
             reason = "covered by a live claim held by the requesting session"
+        elif facts.get("squash_merge_candidate_commit"):
+            candidate = str(facts["squash_merge_candidate_commit"])
+            classification = "squash-merge-candidate"
+            reason = (
+                f"canonical commit {candidate} matches the branch merge base and tip tree; "
+                "verify the merged pull request and use --squash-merge-commit before retirement"
+            )
         elif not canonical_ok:
             classification = "canonical-ref-unavailable"
             reason = topology["reason"]
@@ -1335,6 +1508,13 @@ def inventory_repository(
             "canonical_ahead_count": ahead_count,
             "canonical_behind_count": behind_count,
             "unique_patch_commit_count": unique_count,
+            "squash_merge_candidate_commit": facts["squash_merge_candidate_commit"],
+            "squash_merge_candidate_scan_status": (
+                facts["squash_merge_candidate_scan_status"]
+            ),
+            "requires_merged_pr_confirmation": bool(
+                facts["squash_merge_candidate_commit"]
+            ),
             "evidence_paths_at_tip": evidence_at_tip,
             "evidence_only_tip": evidence_only_tip,
             "retireable_after_review": classification == "merged-and-safely-retireable",

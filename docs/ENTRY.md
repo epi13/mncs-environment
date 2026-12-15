@@ -859,11 +859,25 @@ It reuses the normal retirement checks, includes current claim holders, and
 reports missing or out-of-scope checkout paths without pruning them. Inventory
 is read-only; deletion still requires individually selected targets and a
 separate retirement invocation.
+For branches with unique patches, inventory also searches up to 4,096
+canonical commits for a single-parent commit with the same merge base and tip
+tree. A match is reported as a squash-merge candidate, remains non-retireable,
+and requires merged-PR confirmation plus the explicit commit evidence below.
+The bounded search reports whether its canonical history scan was complete.
 Local retirement requires writable repository rights and an exact branch,
 registered-worktree, or metadata-prune operation. A persistent claim is not
 required; the retirement adapter verifies target safety and applies its
 existing live-claim conflict checks before removing a worktree or local
 branch. Prune only removes metadata for worktree directories already missing.
+
+Squash-merged branches may retain commits that `git cherry` cannot match to
+the single commit on the canonical branch. Supply
+`--squash-merge-commit <full-sha>` with exactly one `--branch` or `--worktree`
+target after verifying the merged pull request. Environment accepts the
+evidence only when that commit is reachable from the canonical ref, has one
+parent equal to the branch's merge base, and its final tree exactly matches
+the branch tip. The commit SHA is recorded in the retirement intent and
+receipt; an arbitrary tree match or an unverified branch remains protected.
 
 When the authenticated Control bridge runs retirement from its owner namespace,
 it supplies the exact protected-project-to-host-project path mapping. Environment

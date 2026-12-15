@@ -301,6 +301,86 @@ class RetireTests(unittest.TestCase):
         self.assertFalse(verdict["retireable"])
         self.assertIn("unique commit", verdict["reason"])
 
+    def test_exact_squash_merge_commit_proves_worktree_and_branch_delivery(self):
+        target = self._worktree("squash", "feature/squash")
+        (target / "first.txt").write_text("first change\n")
+        _git(target, "add", "first.txt")
+        _git(target, "commit", "-qm", "first feature change")
+        first_commit = _git(target, "rev-parse", "HEAD").stdout.strip()
+        (target / "second.txt").write_text("second change\n")
+        _git(target, "add", "second.txt")
+        _git(target, "commit", "-qm", "second feature change")
+        feature_head = _git(target, "rev-parse", "HEAD").stdout.strip()
+
+        squashed = _git(self.repo, "merge", "--squash", "feature/squash")
+        self.assertEqual(squashed.returncode, 0, squashed.stderr)
+        committed = _git(self.repo, "commit", "-qm", "squash merge feature/squash")
+        self.assertEqual(committed.returncode, 0, committed.stderr)
+        squash_merge_commit = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        _git(self.repo, "push", "-q", "origin", "main")
+        _git(self.repo, "fetch", "-q", "origin")
+
+        self.assertFalse(retire_module.is_reachable(
+            self.repo, feature_head, "origin/main",
+        ))
+        self.assertGreater(
+            retire_module.cherry_unique_count(self.repo, "origin/main", "feature/squash"),
+            0,
+        )
+        unverified = retire_module.worktree_assessment(self.repo, target)
+        self.assertFalse(unverified["retireable"])
+        self.assertIn("unique commit", unverified["reason"])
+
+        wrong_proof = retire_module.worktree_assessment(
+            self.repo, target, squash_merge_commit=first_commit,
+        )
+        self.assertFalse(wrong_proof["retireable"])
+        self.assertIn("not reachable", wrong_proof["reason"])
+
+        verified = retire_module.worktree_assessment(
+            self.repo, target, squash_merge_commit=squash_merge_commit,
+        )
+        self.assertTrue(verified["retireable"], verified)
+        self.assertIn(squash_merge_commit, verified["reason"])
+        worktree = retire_module.retire_worktree(
+            self.repo, target, squash_merge_commit=squash_merge_commit,
+            dry_run=True,
+        )
+        self.assertFalse(worktree["retired"])
+        self.assertIn(squash_merge_commit, worktree["reason"])
+        worktree = retire_module.retire_worktree(
+            self.repo, target, squash_merge_commit=squash_merge_commit,
+        )
+        self.assertTrue(worktree["retired"], worktree)
+        self.assertIn(squash_merge_commit, worktree["reason"])
+        self.assertIn("feature/squash", retire_module.local_branches(self.repo))
+
+        branch_dry_run = retire_module.retire_branch(
+            self.repo, "feature/squash", squash_merge_commit=squash_merge_commit,
+            dry_run=True,
+        )
+        self.assertFalse(branch_dry_run["retired"])
+        self.assertIn(squash_merge_commit, branch_dry_run["reason"])
+        branch = retire_module.retire_branch(
+            self.repo, "feature/squash", squash_merge_commit=squash_merge_commit,
+        )
+        self.assertTrue(branch["retired"], branch)
+        self.assertIn(squash_merge_commit, branch["reason"])
+
+    def test_cli_binds_squash_merge_evidence_to_one_exact_target(self):
+        args = argparse.Namespace(
+            prune=False,
+            branch=["feature/squash"],
+            worktree=[],
+            squash_merge_commit="a" * 40,
+        )
+        specs = cli_module._retirement_specs(args, self.repo)
+        self.assertEqual(specs[0]["squash_merge_commit"], "a" * 40)
+
+        args.worktree = [".worktrees/second"]
+        with self.assertRaisesRegex(ValueError, "exactly one branch or worktree"):
+            cli_module._retirement_specs(args, self.repo)
+
     def test_merged_branch_without_checkout_retires(self):
         target = self._worktree("feat", "feature/x")
         _git(self.repo, "worktree", "remove", str(target))
@@ -788,6 +868,42 @@ class RetireTests(unittest.TestCase):
         self.assertTrue(checkout["checkout_identity"].startswith("git-worktree:"))
         self.assertTrue(target.is_dir())
         self.assertIn("feature/x", retire_module.local_branches(self.repo))
+
+    def test_inventory_surfaces_squash_merge_candidates_without_retiring_them(self):
+        target = self._worktree("squash-candidate", "feature/squash-candidate")
+        (target / "implementation.txt").write_text("squash candidate\n")
+        _git(target, "add", "implementation.txt")
+        _git(target, "commit", "-qm", "candidate implementation")
+        (target / "followup.txt").write_text("follow-up change\n")
+        _git(target, "add", "followup.txt")
+        _git(target, "commit", "-qm", "candidate follow-up")
+
+        squashed = _git(self.repo, "merge", "--squash", "feature/squash-candidate")
+        self.assertEqual(squashed.returncode, 0, squashed.stderr)
+        committed = _git(self.repo, "commit", "-qm", "squash merge candidate")
+        self.assertEqual(committed.returncode, 0, committed.stderr)
+        squash_merge_commit = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        _git(self.repo, "push", "-q", "origin", "main")
+        _git(self.repo, "fetch", "-q", "origin")
+
+        report = retire_module.inventory_repository(
+            self.repo, workspace_root=self.base,
+        )
+        branch = next(
+            row for row in report["branches"]
+            if row["branch"] == "feature/squash-candidate"
+        )
+        checkout = next(
+            row for row in report["worktrees"] if row["path"] == str(target)
+        )
+        self.assertEqual(branch["classification"], "squash-merge-candidate")
+        self.assertEqual(branch["squash_merge_candidate_commit"], squash_merge_commit)
+        self.assertEqual(branch["squash_merge_candidate_scan_status"], "complete")
+        self.assertTrue(branch["requires_merged_pr_confirmation"])
+        self.assertFalse(branch["retireable_after_review"])
+        self.assertEqual(checkout["classification"], "unmerged-work-requires-review")
+        self.assertTrue(target.is_dir())
+        self.assertIn("feature/squash-candidate", retire_module.local_branches(self.repo))
 
     def test_inventory_protects_foreign_claim_and_reports_unavailable_scope(self):
         target = self._worktree("protected", "feature/protected")
