@@ -24,14 +24,39 @@ jobs:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          path: mncs-environment
+      - name: Check out required workspace providers
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-language
+          path: mncs-language
+      - name: Check out compiler declarations
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-compiler
+          path: mncs-compiler
+      - name: Check out Store provider
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-store
+          path: mncs-store
+      - name: Check out Rights and Provenance provider
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-rights-provenance
+          path: mncs-rights-provenance
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install test runner
-        run: python -m pip install pytest
+      - name: Install test dependencies
+        run: python -m pip install pytest jsonschema
       - name: Run unit and integration tests
+        working-directory: mncs-environment
         env:
-          PYTHONPATH: ${{ github.workspace }}
+          PYTHONPATH: ${{ github.workspace }}/mncs-environment:${{ github.workspace }}/mncs-rights-provenance/src
+          MNCS_STORE_PYTHON: ${{ github.workspace }}/mncs-store/python
+          MNCS_TEST_FAMILY: ${{ github.workspace }}
         run: python -m pytest tests/ -q
 
   proofs:

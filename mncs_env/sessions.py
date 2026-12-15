@@ -1617,20 +1617,6 @@ def _verified_scope_checkout(
         return Path(observed["path"]), observed
 
     expected_repository_root = root / repository
-    if not expected_repository_root.exists():
-        try:
-            resolved_candidates = workspace_module._selected_directories(
-                root, [repository],
-            )
-        except workspace_module.WorkspaceResolutionError as error:
-            raise ValueError(
-                f"selected repository is unavailable in the Environment workspace: {repository}"
-            ) from error
-        if len(resolved_candidates) != 1:
-            raise ValueError(
-                f"selected repository does not resolve to one Environment checkout: {repository}"
-            )
-        expected_repository_root = resolved_candidates[0]
     identity_workspace_root = root
     root_matches_repository = (
         isinstance(workspace_module._manifest(root), dict)
@@ -1649,6 +1635,20 @@ def _verified_scope_checkout(
             )
         except workspace_module.WorkspaceResolutionError:
             pass
+    if root_checkout_facts is None and not expected_repository_root.exists():
+        try:
+            resolved_candidates = workspace_module._selected_directories(
+                root, [repository],
+            )
+        except workspace_module.WorkspaceResolutionError as error:
+            raise ValueError(
+                f"selected repository is unavailable in the Environment workspace: {repository}"
+            ) from error
+        if len(resolved_candidates) != 1:
+            raise ValueError(
+                f"selected repository does not resolve to one Environment checkout: {repository}"
+            )
+        expected_repository_root = resolved_candidates[0]
     repository_root_is_workspace = (
         root_checkout_facts is not None
         and Path(root_checkout_facts["repository_root"]) == root
