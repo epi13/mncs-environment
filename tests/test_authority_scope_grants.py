@@ -828,6 +828,41 @@ def test_registered_worktree_under_an_ancestor_repository_stays_workspace_scoped
         )
 
 
+def test_selected_mncds_worktree_resolves_from_configured_physical_directory(
+    tmp_path: Path,
+) -> None:
+    configured_workspace = tmp_path / "configured-projects"
+    configured_workspace.mkdir()
+    repository = _checkout(
+        configured_workspace,
+        "machine-native-complexity-development-specification",
+    )
+    repository_root = configured_workspace / repository["name"]
+    manifest = repository_root / ".mncs" / "project.json"
+    manifest.write_text(json.dumps({"repository": "mncds"}) + "\n", encoding="utf-8")
+    _git(repository_root, "add", ".mncs/project.json")
+    _git(repository_root, "commit", "-m", "set canonical MNCDS identity")
+
+    checkout = repository_root / ".worktrees" / "campaign" / "mncds"
+    checkout.parent.mkdir(parents=True)
+    branch = "campaign/mncds-alias-verification"
+    _git(repository_root, "worktree", "add", "-b", branch, str(checkout), "HEAD")
+
+    selected_root = workspace_module._selected_directories(
+        configured_workspace, ["mncds"],
+    )[0]
+    resolved, observed = sessions._verified_scope_checkout(
+        configured_workspace,
+        "mncds",
+        {"path": str(checkout), "branch": branch},
+    )
+
+    assert selected_root == repository_root
+    assert resolved == checkout.resolve()
+    assert observed["repository"] == "mncds"
+    assert observed["repository_root"] == str(repository_root.resolve())
+
+
 def test_scope_grant_retry_is_idempotent_and_payload_fenced(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()

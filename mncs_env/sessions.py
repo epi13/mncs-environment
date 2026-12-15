@@ -1542,8 +1542,6 @@ def _verified_scope_checkout(
                     "owner-authorized checkout path traverses a symbolic link"
                 ) from error
             raise ValueError("owner-authorized checkout is unavailable") from error
-        if repository_root.name != repository:
-            raise ValueError("owner-authorized repository root names a different repository")
         if checkout_path == repository_root:
             raise ValueError(
                 "cross-repository scope must identify one selected worktree"
@@ -1619,10 +1617,23 @@ def _verified_scope_checkout(
         return Path(observed["path"]), observed
 
     expected_repository_root = root / repository
+    if not expected_repository_root.exists():
+        try:
+            resolved_candidates = workspace_module._selected_directories(
+                root, [repository],
+            )
+        except workspace_module.WorkspaceResolutionError as error:
+            raise ValueError(
+                f"selected repository is unavailable in the Environment workspace: {repository}"
+            ) from error
+        if len(resolved_candidates) != 1:
+            raise ValueError(
+                f"selected repository does not resolve to one Environment checkout: {repository}"
+            )
+        expected_repository_root = resolved_candidates[0]
     identity_workspace_root = root
     root_matches_repository = (
-        root.name == repository
-        and isinstance(workspace_module._manifest(root), dict)
+        isinstance(workspace_module._manifest(root), dict)
         and workspace_module._manifest(root).get("repository") == repository
     )
     root_checkout_facts = None
@@ -1913,8 +1924,6 @@ def _verified_declared_provider_checkout(
         )
         if grant_path != candidate or selected.get("path") != str(candidate):
             raise ValueError("declared provider checkout differs from its scope grant")
-        if repository_root.name != repository:
-            raise ValueError("provider scope grant names a different repository root")
         try:
             candidate.relative_to(repository_root)
             repository_root.relative_to(grant_workspace)
