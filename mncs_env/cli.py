@@ -27,12 +27,11 @@ from . import claims as claims_module
 from . import diagnostics as diagnostics_module
 from . import doctor as doctor_module
 from . import entry as entry_module
-from . import evidence_store
+from . import evidence_store, payloads
 from . import family as family_module
 from . import invocation_artifacts as invocation_artifacts_module
 from . import invocation_context as invocation_context_module
 from . import netcheck as netcheck_module
-from . import payloads
 from . import pressures as pressures_module
 from . import projections as projections_module
 from . import resources as resources_module
@@ -2053,6 +2052,17 @@ def _retirement_specs(args: argparse.Namespace, repo: Path) -> list[dict[str, An
         checkout = str(path.resolve(strict=False))
         scope: dict[str, Any] = {"kind": "worktree", "checkout": checkout}
         specs.append({"kind": "worktree", "target": checkout, "scope": scope})
+    squash_merge_commit = getattr(args, "squash_merge_commit", None)
+    if squash_merge_commit is not None:
+        if not isinstance(squash_merge_commit, str) or not re.fullmatch(
+            r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})", squash_merge_commit,
+        ):
+            raise ValueError("--squash-merge-commit requires a full commit SHA")
+        if args.prune or len(specs) != 1 or specs[0]["kind"] == "prune":
+            raise ValueError(
+                "--squash-merge-commit requires exactly one branch or worktree target"
+            )
+        specs[0]["squash_merge_commit"] = squash_merge_commit.lower()
     for index, spec in enumerate(specs):
         spec["index"] = index
     return specs
@@ -2070,7 +2080,10 @@ def _retirement_target_operation_digest(parent_digest: str,
     return sessions_module.digest_hex({
         "operation": "mncs-environment-retirement-target/1",
         "parent_operation_digest": parent_digest,
-        "target": {key: spec[key] for key in ("index", "kind", "target")},
+        "target": {
+            **{key: spec[key] for key in ("index", "kind", "target")},
+            "squash_merge_commit": spec.get("squash_merge_commit"),
+        },
     })
 
 
@@ -2129,12 +2142,14 @@ def _retirement_adapter(
         return retire_module.retire_branch(
             repo, target, canonical=canonical, claim_records=claim_records,
             requesting_session=requesting_session,
+            squash_merge_commit=spec.get("squash_merge_commit"),
             sandbox_root=sandbox_root, execution_root=execution_root,
             expected_head=expected.get("head"),
         )
     return retire_module.retire_worktree(
         repo, target, canonical=canonical, claim_records=claim_records,
         requesting_session=requesting_session,
+        squash_merge_commit=spec.get("squash_merge_commit"),
         sandbox_root=sandbox_root, execution_root=execution_root,
         expected_identity=expected.get("identity"),
     )
@@ -2180,7 +2195,8 @@ def cmd_retire(args: argparse.Namespace) -> int:
                             "mutation_performed": False},
             )
         if args.inventory:
-            if (not args.dry_run or args.prune or args.branch or args.worktree):
+            if (not args.dry_run or args.prune or args.branch or args.worktree
+                    or getattr(args, "squash_merge_commit", None) is not None):
                 return fail("--inventory requires --dry-run and cannot be combined with mutation targets")
             root_value = session.snapshot.get("workspace", {}).get("root")
             workspace_root = Path(root_value) if isinstance(root_value, str) and root_value else None
@@ -2196,7 +2212,10 @@ def cmd_retire(args: argparse.Namespace) -> int:
             out(report)
             return 0
 
-        specs = _retirement_specs(args, repo)
+        try:
+            specs = _retirement_specs(args, repo)
+        except ValueError as error:
+            return fail(str(error), diagnostics={"code": "retirement-argument-invalid"})
         if not specs:
             out({"session_id": args.session, "repository": str(repo),
                  "canonical": args.canonical, "dry_run": args.dry_run,
@@ -2214,6 +2233,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
                     results.append(retire_module.retire_branch(
                         repo, spec["target"], canonical=args.canonical,
                         claim_records=claim_records, requesting_session=args.session,
+                        squash_merge_commit=spec.get("squash_merge_commit"),
                         dry_run=True, sandbox_root=sandbox_root,
                         execution_root=execution_root,
                     ))
@@ -2221,6 +2241,7 @@ def cmd_retire(args: argparse.Namespace) -> int:
                     results.append(retire_module.retire_worktree(
                         repo, spec["target"], canonical=args.canonical,
                         claim_records=claim_records, requesting_session=args.session,
+                        squash_merge_commit=spec.get("squash_merge_commit"),
                         dry_run=True, sandbox_root=sandbox_root,
                         execution_root=execution_root,
                     ))
@@ -3222,6 +3243,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="registered worktree path to retire (repeatable)")
     retire.add_argument("--canonical", default="origin/main",
                         help="canonical ref merged branches must reach (default: origin/main)")
+    retire.add_argument(
+        "--squash-merge-commit", metavar="SHA",
+        help=("exact canonical squash-merge commit proving the selected branch tree was "
+              "preserved; requires one branch or worktree target"),
+    )
     retire.add_argument("--prune", action="store_true",
                         help="drop worktree records whose directories are gone")
     retire.add_argument("--inventory", action="store_true",
