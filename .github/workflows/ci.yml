@@ -82,6 +82,12 @@ jobs:
         with:
           name: mncs-language-store-runtime
           path: ${{ github.workspace }}/mncs-language/target/release
+      - name: Verify the retained runtime artifact
+        run: |
+          chmod u+x "$GITHUB_WORKSPACE/mncs-language/target/release/mncs"
+          test -x "$GITHUB_WORKSPACE/mncs-language/target/release/mncs"
+          test -s "$GITHUB_WORKSPACE/mncs-language/target/release/libmncs_embed.so"
+          "$GITHUB_WORKSPACE/mncs-language/target/release/mncs" --version
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
