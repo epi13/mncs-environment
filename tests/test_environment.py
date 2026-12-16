@@ -4798,6 +4798,7 @@ class CapabilityTests(unittest.TestCase):
             self.assertTrue(binding["provenance"]["toolchain_checkouts"][0]["read_only"])
 
             session = object.__new__(sessions.Session)
+            session.authority_scope_grants = lambda: []
             session.snapshot = {
                 "workspace": {
                     "root": str(workspace_root),

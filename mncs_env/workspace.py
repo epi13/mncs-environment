@@ -541,15 +541,13 @@ def verify_registered_checkout(
             root_manifest.get("repository") if isinstance(root_manifest, dict) else None
         )
     if (not isinstance(actual_repository, str) or not actual_repository
-            or repository_root.name.casefold() != actual_repository.casefold()
             or not isinstance(root_manifest, dict)
             or not isinstance(checkout_manifest, dict)
             or root_manifest.get("repository") != actual_repository
             or checkout_manifest.get("repository") != actual_repository):
         reject("Git checkout and repository manifest identities do not match")
     if (not repository_root_ancestor
-            and (repository_root.parent != resolved_workspace
-                 or repository_root.name.casefold() != actual_repository.casefold())):
+            and repository_root.parent != resolved_workspace):
         reject("repository manifest identity does not name the selected workspace checkout")
 
     try:
@@ -972,7 +970,25 @@ def _selected_directories(base: Path, repositories: list[str] | None) -> list[Pa
                 and entry.is_dir() and not entry.is_symlink()
             ]
             if len(matches) != 1:
-                candidate = base / name
+                if matches:
+                    candidate = base / name
+                else:
+                    identity_matches = [
+                        entry for entry in directories
+                        if entry.is_dir() and not entry.is_symlink()
+                        and (_manifest(entry) or {}).get("repository") == name
+                    ]
+                    if len(identity_matches) > 1:
+                        raise WorkspaceResolutionError(
+                            f"repository identity selects multiple immediate workspace directories: {name}",
+                            diagnostics={
+                                "code": "workspace-identity-ambiguous",
+                                "repository": name,
+                                "paths": [str(item) for item in identity_matches[:8]],
+                                "matches": len(identity_matches),
+                            },
+                        )
+                    candidate = identity_matches[0] if identity_matches else base / name
             else:
                 candidate = matches[0]
                 manifest = _manifest(candidate)

@@ -1,0 +1,149 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: environment-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  store-runtime:
+    name: Build Store runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-language
+          path: mncs-language
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the selected CLI and retained embed library
+        run: cargo build --manifest-path mncs-language/Cargo.toml --release --package mncs-cli --package mncs-embed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mncs-language-store-runtime
+          path: |
+            mncs-language/target/release/mncs
+            mncs-language/target/release/libmncs_embed.so
+          if-no-files-found: error
+          retention-days: 1
+
+  tests:
+    name: Tests (Python ${{ matrix.python-version }})
+    needs: store-runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: mncs-environment
+      - name: Check out required workspace providers
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-language
+          path: mncs-language
+      - name: Check out compiler declarations
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-compiler
+          path: mncs-compiler
+      - name: Check out Store provider
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-store
+          path: mncs-store
+      - name: Check out Rights and Provenance provider
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-rights-provenance
+          path: mncs-rights-provenance
+      - name: Check out Test provider
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-test
+          path: mncs-test
+      - name: Check out Standard Library provider
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-stdlib
+          path: mncs-stdlib
+      - uses: actions/download-artifact@v4
+        with:
+          name: mncs-language-store-runtime
+          path: ${{ github.workspace }}/mncs-language/target/release
+      - name: Verify the retained runtime artifact
+        run: |
+          chmod u+x "$GITHUB_WORKSPACE/mncs-language/target/release/mncs"
+          test -x "$GITHUB_WORKSPACE/mncs-language/target/release/mncs"
+          test -s "$GITHUB_WORKSPACE/mncs-language/target/release/libmncs_embed.so"
+          "$GITHUB_WORKSPACE/mncs-language/target/release/mncs" --version
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install test dependencies
+        run: python -m pip install pytest jsonschema
+      - name: Run unit and integration tests
+        working-directory: mncs-environment
+        env:
+          PYTHONPATH: ${{ github.workspace }}/mncs-environment:${{ github.workspace }}/mncs-rights-provenance/src
+          MNCS_STORE_PYTHON: ${{ github.workspace }}/mncs-store/python
+          MNCS_TEST_FAMILY: ${{ github.workspace }}
+          MNCS_LANGUAGE_ROOT: ${{ github.workspace }}/mncs-language
+          MNCS_BIN: ${{ github.workspace }}/mncs-language/target/release/mncs
+          MNCS_EMBED_LIB: ${{ github.workspace }}/mncs-language/target/release/libmncs_embed.so
+          MNCS_STDLIB_ROOT: ${{ github.workspace }}/mncs-stdlib
+        run: python -m pytest tests/ -q
+
+  proofs:
+    name: Environment proofs
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MNCS_STORE_PYTHON: ${{ github.workspace }}/mncs-store/python
+      MNCS_LANGUAGE_ROOT: ${{ github.workspace }}/mncs-language
+      MNCS_BIN: ${{ github.workspace }}/mncs-language/target/release/mncs
+      MNCS_EMBED_LIB: ${{ github.workspace }}/mncs-language/target/release/libmncs_embed.so
+      MNCS_STDLIB_ROOT: ${{ github.workspace }}/mncs-stdlib
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: mncs-environment
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check out proof providers
+        run: |
+          git clone --depth 1 https://github.com/epi13/mncs-atlas.git "$GITHUB_WORKSPACE/mncs-atlas"
+          git clone --depth 1 https://github.com/epi13/mncs-language.git "$GITHUB_WORKSPACE/mncs-language"
+          git clone --depth 1 https://github.com/epi13/mncs-store.git "$GITHUB_WORKSPACE/mncs-store"
+          git clone --depth 1 https://github.com/epi13/mncs-stdlib.git "$GITHUB_WORKSPACE/mncs-stdlib"
+          test -f "$GITHUB_WORKSPACE/mncs-store/python/mncs_store/__init__.py"
+          test -d "$GITHUB_WORKSPACE/mncs-stdlib/library"
+      - uses: actions/download-artifact@v4
+        with:
+          name: mncs-language-store-runtime
+          path: ${{ github.workspace }}/mncs-language/target/release
+      - name: Verify the retained runtime artifact
+        run: |
+          chmod u+x "$MNCS_BIN"
+          test -x "$MNCS_BIN"
+          test -s "$MNCS_EMBED_LIB"
+          "$MNCS_BIN" --version
+      - name: Run vertical provider proof
+        working-directory: mncs-environment
+        run: python scripts/vertical_proof.py
+      - name: Run campaign lifecycle proofs
+        working-directory: mncs-environment
+        run: python scripts/campaign_proofs.py

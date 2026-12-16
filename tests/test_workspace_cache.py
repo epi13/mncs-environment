@@ -3,6 +3,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from mncs_env import workspace
 
 
@@ -82,6 +84,45 @@ def test_selected_checkout_does_not_resolve_case_variant_with_wrong_manifest(tmp
 
     assert discovered["scan"]["status"] == "invalid"
     assert discovered["repositories"] == []
+
+
+def _repo_with_identity(path: Path, repository: str) -> Path:
+    repo = _repo(path)
+    manifest = repo / ".mncs" / "project.json"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(json.dumps({"repository": repository}))
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True,
+                   capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=t",
+                    "-c", "user.email=t@t", "commit", "-qm", "manifest"],
+                   check=True, capture_output=True)
+    return repo
+
+
+def test_selected_checkout_resolves_configured_manifest_identity_directory_alias(tmp_path):
+    repo = _repo_with_identity(
+        tmp_path / "machine-native-complexity-development-specification", "mncds",
+    )
+
+    selected = workspace._selected_directories(tmp_path, ["mncds"])
+    verified = workspace.verify_registered_checkout(
+        selected[0], repository="mncds", workspace_root=tmp_path,
+        expected_repository_root=repo,
+    )
+
+    assert selected == [repo]
+    assert verified["repository"] == "mncds"
+    assert verified["repository_root"] == str(repo)
+
+
+def test_selected_checkout_rejects_ambiguous_manifest_identity_directory_aliases(tmp_path):
+    _repo_with_identity(tmp_path / "mncds-copy-one", "mncds")
+    _repo_with_identity(tmp_path / "mncds-copy-two", "mncds")
+
+    with pytest.raises(workspace.WorkspaceResolutionError) as ambiguous:
+        workspace._selected_directories(tmp_path, ["mncds"])
+
+    assert ambiguous.value.diagnostics["code"] == "workspace-identity-ambiguous"
 
 
 def test_store_fallback_follows_worktree_to_main(tmp_path):
