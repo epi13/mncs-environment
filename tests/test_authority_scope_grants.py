@@ -595,6 +595,73 @@ def test_owner_grant_admits_exact_registered_worktree_outside_campaign_workspace
             session.close()
 
 
+def test_owner_scope_grant_is_an_effect_target_outside_discovery_closure(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    session = _session(tmp_path / "state", workspace)
+    try:
+        configured_workspace = workspace / "owner-repositories"
+        configured_workspace.mkdir()
+        repository = _checkout(configured_workspace, "mncs-atlas")
+        repository_root = configured_workspace / repository["name"]
+        checkout = repository_root / ".worktrees" / "campaign" / repository["name"]
+        checkout.parent.mkdir(parents=True)
+        branch = "campaign/owner-scoped-atlas-effect"
+        _git(repository_root, "worktree", "add", "-b", branch, str(checkout), "HEAD")
+        owner_identity = workspace_module.verify_registered_checkout(
+            checkout,
+            repository=repository["name"],
+            workspace_root=configured_workspace,
+            expected_repository_root=repository_root,
+            expected_branch=branch,
+        )
+        grant = session.grant_repository_scope(
+            repository=repository["name"],
+            campaign_id=CAMPAIGN,
+            expected_authority_revision=session.effective_authority()["revision"],
+            approval_reference=APPROVAL,
+            owner_authorized_checkout=owner_identity,
+            authenticated_principal_id=PRINCIPAL,
+            request_id="req_owner_scoped_atlas_effect_grant",
+        )
+
+        assert not any(
+            item.get("name") == repository["name"]
+            for item in session.snapshot["workspace"]["repositories"]
+        )
+        alternate = repository_root / ".worktrees" / "alternate" / repository["name"]
+        alternate.parent.mkdir(parents=True)
+        alternate_branch = "campaign/other-atlas"
+        _git(repository_root, "worktree", "add", "-b", alternate_branch, str(alternate), "HEAD")
+        session.snapshot.setdefault("selected_checkouts", {})[repository["name"]] = {
+            "path": str(alternate),
+            "branch": alternate_branch,
+        }
+        resolved, resolved_branch = session._effect_checkout(
+            repository["name"], workspace,
+        )
+        assert resolved == checkout.resolve()
+        assert resolved_branch == branch
+        target_repository, scope = session._admit_effect_target(
+            "mncs-control-mcp:workspace.worktree.prepare",
+            {"repository": repository["name"], "checkout": str(checkout), "branch": branch},
+        )
+        assert target_repository == repository["name"]
+        assert scope["checkout"] == str(checkout.resolve())
+        assert scope["branch"] == branch
+
+        with pytest.raises(sessions.AuthorityDenied, match="does not match"):
+            session._admit_effect_target(
+                "mncs-control-mcp:workspace.worktree.prepare",
+                {"repository": repository["name"], "checkout": str(alternate)},
+            )
+        assert grant["repository_identity"]["path"] == str(checkout.resolve())
+    finally:
+        session.close()
+
+
 def test_revalidation_follows_multiple_owner_grant_refreshes_after_checkout_rebind(
     tmp_path: Path,
 ) -> None:

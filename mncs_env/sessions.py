@@ -6430,10 +6430,40 @@ class Session:
     def _effect_checkout(self, repository: str, root: Path) -> tuple[Path | None, Any]:
         """Resolve a repository to its session-observed checkout and branch.
 
-        Selected checkouts win; otherwise fall back to the workspace
-        repositories discovered at entry (mirroring Doctor's target
-        resolution). Anything else is outside the session closure.
+        Selected checkouts win. An exact authenticated repository scope grant
+        can supply the checkout when the repository was outside the original
+        discovery closure; its registered Git and manifest identity is
+        revalidated before it becomes an effect target. Otherwise fall back to
+        the workspace repositories discovered at entry. Anything else is
+        outside the session closure.
         """
+        grants = [
+            grant for grant in self.authority_scope_grants()
+            if isinstance(grant, dict)
+            and grant.get("schema_version") == "mncs.environment.authority-scope-grant/1"
+            and grant.get("session_id") == self.session_id
+            and grant.get("campaign_id") == (self.snapshot.get("campaign") or {}).get("identity")
+            and grant.get("repository") == repository
+            and grant.get("scope") == {"kind": "repository", "repository": repository}
+            and grant.get("authorized_by_principal_id")
+            == self.snapshot.get("authenticated_principal_id")
+        ]
+        if grants:
+            if len(grants) != 1:
+                return None, None
+            identity = grants[0].get("repository_identity")
+            if not isinstance(identity, dict):
+                return None, None
+            try:
+                expected, facts = _verified_scope_checkout(
+                    root,
+                    repository,
+                    owner_authorized_checkout=identity,
+                    allow_forward_head=True,
+                )
+            except (OSError, ValueError, workspace_module.WorkspaceResolutionError):
+                return None, None
+            return expected, facts.get("branch")
         selected = self.snapshot.get("selected_checkouts", {}).get(repository)
         if isinstance(selected, dict) and selected.get("path"):
             expected = Path(str(selected["path"]))
