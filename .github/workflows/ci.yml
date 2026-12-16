@@ -110,6 +110,12 @@ jobs:
     needs: tests
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      MNCS_STORE_PYTHON: ${{ github.workspace }}/mncs-store/python
+      MNCS_LANGUAGE_ROOT: ${{ github.workspace }}/mncs-language
+      MNCS_BIN: ${{ github.workspace }}/mncs-language/target/release/mncs
+      MNCS_EMBED_LIB: ${{ github.workspace }}/mncs-language/target/release/libmncs_embed.so
+      MNCS_STDLIB_ROOT: ${{ github.workspace }}/mncs-stdlib
     steps:
       - uses: actions/checkout@v7
         with:
@@ -122,7 +128,19 @@ jobs:
           git clone --depth 1 https://github.com/epi13/mncs-atlas.git "$GITHUB_WORKSPACE/mncs-atlas"
           git clone --depth 1 https://github.com/epi13/mncs-language.git "$GITHUB_WORKSPACE/mncs-language"
           git clone --depth 1 https://github.com/epi13/mncs-store.git "$GITHUB_WORKSPACE/mncs-store"
+          git clone --depth 1 https://github.com/epi13/mncs-stdlib.git "$GITHUB_WORKSPACE/mncs-stdlib"
           test -f "$GITHUB_WORKSPACE/mncs-store/python/mncs_store/__init__.py"
+          test -d "$GITHUB_WORKSPACE/mncs-stdlib/library"
+      - uses: actions/download-artifact@v4
+        with:
+          name: mncs-language-store-runtime
+          path: ${{ github.workspace }}/mncs-language/target/release
+      - name: Verify the retained runtime artifact
+        run: |
+          chmod u+x "$MNCS_BIN"
+          test -x "$MNCS_BIN"
+          test -s "$MNCS_EMBED_LIB"
+          "$MNCS_BIN" --version
       - name: Run vertical provider proof
         working-directory: mncs-environment
         run: python scripts/vertical_proof.py
