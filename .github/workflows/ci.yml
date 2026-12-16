@@ -14,8 +14,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  store-runtime:
+    name: Build Store runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-language
+          path: mncs-language
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the selected CLI and retained embed library
+        run: cargo build --manifest-path mncs-language/Cargo.toml --release --package mncs-cli --package mncs-embed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mncs-language-store-runtime
+          path: |
+            mncs-language/target/release/mncs
+            mncs-language/target/release/libmncs_embed.so
+          if-no-files-found: error
+          retention-days: 1
+
   tests:
     name: Tests (Python ${{ matrix.python-version }})
+    needs: store-runtime
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
@@ -46,6 +68,20 @@ jobs:
         with:
           repository: epi13/mncs-rights-provenance
           path: mncs-rights-provenance
+      - name: Check out Test provider
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-test
+          path: mncs-test
+      - name: Check out Standard Library provider
+        uses: actions/checkout@v7
+        with:
+          repository: epi13/mncs-stdlib
+          path: mncs-stdlib
+      - uses: actions/download-artifact@v4
+        with:
+          name: mncs-language-store-runtime
+          path: ${{ github.workspace }}/mncs-language/target/release
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -57,6 +93,10 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/mncs-environment:${{ github.workspace }}/mncs-rights-provenance/src
           MNCS_STORE_PYTHON: ${{ github.workspace }}/mncs-store/python
           MNCS_TEST_FAMILY: ${{ github.workspace }}
+          MNCS_LANGUAGE_ROOT: ${{ github.workspace }}/mncs-language
+          MNCS_BIN: ${{ github.workspace }}/mncs-language/target/release/mncs
+          MNCS_EMBED_LIB: ${{ github.workspace }}/mncs-language/target/release/libmncs_embed.so
+          MNCS_STDLIB_ROOT: ${{ github.workspace }}/mncs-stdlib
         run: python -m pytest tests/ -q
 
   proofs:

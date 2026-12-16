@@ -87,12 +87,14 @@ CLI processes, both persistence backends, read-only health, selected roots,
 failure recovery, and observable provider contracts.
 
 GitHub Actions runs the test suite on Python 3.11, 3.12, and 3.13 for
-pull requests and pushes to `main`. The test job checks out Language,
-Compiler, Store, and Rights and Provenance beside Environment because the
-suite exercises their declared workspace, persistence, and rights contracts.
-It installs `jsonschema` for rights schema validation. After the matrix passes,
-the proof job checks out Atlas and Language beside Environment and runs both
-isolated provider/lifecycle proofs on Python 3.12.
+pull requests and pushes to `main`. A shared provider job builds Language's
+CLI and retained embed library once for the canonical Store-backed test suite.
+The test matrix checks out Language, Compiler, Store, Rights and Provenance,
+Test, and Stdlib beside Environment because the suite exercises their declared
+workspace, persistence, and rights contracts. It installs `jsonschema` for
+rights schema validation. After the matrix passes, the proof job checks out
+Atlas and Language beside Environment and runs both isolated provider/lifecycle
+proofs on Python 3.12.
 
 Prefer end-to-end architectural proofs over large amounts of isolated scaffolding.
 
