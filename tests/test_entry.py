@@ -934,7 +934,8 @@ class EntryContractTests(unittest.TestCase):
             check=True, capture_output=True,
         )
         subprocess.run(
-            ["git", "-C", str(self.project), "commit", "-m",
+            ["git", "-C", str(self.project), "-c", "user.name=Environment Test",
+             "-c", "user.email=environment-test@example.invalid", "commit", "-m",
              "add local worktree development definition"],
             check=True, capture_output=True,
         )
