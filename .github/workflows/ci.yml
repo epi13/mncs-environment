@@ -121,6 +121,8 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/epi13/mncs-atlas.git "$GITHUB_WORKSPACE/mncs-atlas"
           git clone --depth 1 https://github.com/epi13/mncs-language.git "$GITHUB_WORKSPACE/mncs-language"
+          git clone --depth 1 https://github.com/epi13/mncs-store.git "$GITHUB_WORKSPACE/mncs-store"
+          test -f "$GITHUB_WORKSPACE/mncs-store/python/mncs_store/__init__.py"
       - name: Run vertical provider proof
         working-directory: mncs-environment
         run: python scripts/vertical_proof.py
