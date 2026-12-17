@@ -610,6 +610,53 @@ class RetireTests(unittest.TestCase):
         self.assertFalse(verdict["retireable"])
         self.assertIn("live claims", verdict["reason"])
 
+    def test_unrelated_worktree_claim_does_not_block_branch(self):
+        target = self._worktree("candidate", "feature/candidate")
+        _git(self.repo, "worktree", "remove", str(target))
+        foreign = self._worktree("foreign", "feature/foreign")
+        records = [_claim(
+            "ses_other", self.name, kind="worktree", checkout=str(foreign),
+            branch="feature/foreign",
+        )]
+
+        verdict = retire_module.branch_assessment(
+            self.repo, "feature/candidate", claim_records=records,
+            requesting_session="ses_mine",
+        )
+
+        self.assertTrue(verdict["retireable"], verdict)
+
+    def test_worktree_claim_for_branch_blocks_branch(self):
+        target = self._worktree("candidate", "feature/candidate")
+        _git(self.repo, "worktree", "remove", str(target))
+        records = [_claim(
+            "ses_other", self.name, kind="worktree", checkout=str(target),
+            branch="feature/candidate",
+        )]
+
+        verdict = retire_module.branch_assessment(
+            self.repo, "feature/candidate", claim_records=records,
+            requesting_session="ses_mine",
+        )
+
+        self.assertFalse(verdict["retireable"])
+        self.assertIn("live claims", verdict["reason"])
+
+    def test_unresolved_paths_claim_remains_conservative_for_branch(self):
+        target = self._worktree("candidate", "feature/candidate")
+        _git(self.repo, "worktree", "remove", str(target))
+        records = [_claim(
+            "ses_other", self.name, kind="paths", paths=["file.txt"],
+        )]
+
+        verdict = retire_module.branch_assessment(
+            self.repo, "feature/candidate", claim_records=records,
+            requesting_session="ses_mine",
+        )
+
+        self.assertFalse(verdict["retireable"])
+        self.assertIn("live claims", verdict["reason"])
+
     def test_own_session_claim_does_not_block(self):
         target = self._worktree("feat", "feature/x")
         _git(self.repo, "worktree", "remove", str(target))
@@ -913,6 +960,10 @@ class RetireTests(unittest.TestCase):
             self.repo, claim_records=records, requesting_session="ses_current",
             workspace_root=self.base,
         )
+        branch = next(row for row in report["branches"]
+                      if row["branch"] == "feature/protected")
+        self.assertEqual(branch["classification"], "protected-by-another-consumer")
+        self.assertEqual(branch["live_claims"][0]["session_id"], "ses_foreign")
         checkout = next(row for row in report["worktrees"] if row["path"] == str(target))
         self.assertEqual(checkout["classification"], "protected-by-another-consumer")
         self.assertEqual(checkout["live_claims"][0]["session_id"], "ses_foreign")
@@ -929,7 +980,7 @@ class RetireTests(unittest.TestCase):
         self.assertEqual(checkout["checkout_identity"], original["checkout_identity"])
         self.assertIn("feature/protected", retire_module.local_branches(self.repo))
 
-    def test_inventory_keeps_unchecked_branch_when_any_foreign_repo_claim_is_live(self):
+    def test_inventory_ignores_unrelated_worktree_claim_for_branch(self):
         retired_candidate = self._worktree("candidate", "feature/candidate")
         _git(self.repo, "worktree", "remove", str(retired_candidate))
         foreign_checkout = self._worktree("foreign", "feature/foreign")
@@ -941,8 +992,9 @@ class RetireTests(unittest.TestCase):
         )
         branch = next(row for row in report["branches"]
                       if row["branch"] == "feature/candidate")
-        self.assertEqual(branch["classification"], "protected-by-another-consumer")
-        self.assertFalse(branch["retireable_after_review"])
+        self.assertEqual(branch["classification"], "merged-and-safely-retireable")
+        self.assertTrue(branch["retireable_after_review"])
+        self.assertEqual(branch["live_claims"], [])
 
     def test_inventory_does_not_probe_checkouts_already_protected_by_repo_claim(self):
         records = [_claim("ses_foreign", self.name)]

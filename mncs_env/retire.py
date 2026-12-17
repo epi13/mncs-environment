@@ -16,7 +16,8 @@ A branch retires only when every precondition holds:
   parent is the branch's merge base and whose tree matches the tip;
 * it is not checked out in any worktree;
 * it is not a canonical branch name (``main``/``master``);
-* no *other* session holds a live claim on the repository.
+* no *other* session holds a repository-wide claim, an unresolved path
+  claim, or a worktree claim for this branch.
 
 A worktree retires only when:
 
@@ -534,6 +535,32 @@ def _repo_claims(claim_records: list[dict[str, Any]], repository: str,
             and str(record.get("session_id", "")) != (requesting_session or "\0")]
 
 
+def _branch_claims(blockers: list[dict[str, Any]], branch: str) -> list[dict[str, Any]]:
+    """Return claims that can protect one local branch ref.
+
+    Repository claims are intentionally broad. Path claims do not identify a
+    checkout or branch, so they remain conservative blockers. A worktree claim
+    protects only its attached branch; claims on other linked worktrees cannot
+    prevent retirement of an unrelated local ref.
+    """
+    relevant: list[dict[str, Any]] = []
+    for record in blockers:
+        scope = record.get("scope", {})
+        if not isinstance(scope, dict):
+            relevant.append(record)
+            continue
+        kind = scope.get("kind", "repository")
+        if kind in ("repository", "paths"):
+            relevant.append(record)
+        elif kind == "worktree" and scope.get("branch") == branch:
+            relevant.append(record)
+        elif kind != "worktree":
+            # Unknown scope kinds fail closed until their ownership boundary
+            # defines how they relate to a branch ref.
+            relevant.append(record)
+    return relevant
+
+
 def _checkout_claimed(blockers: list[dict[str, Any]], checkout: str) -> bool:
     for record in blockers:
         scope = record.get("scope", {})
@@ -613,7 +640,9 @@ def branch_assessment(repo: Path, branch: str, *, canonical: str = DEFAULT_CANON
     )
     if not topology["retireable"]:
         return topology
-    blockers = _repo_claims(claim_records or [], repo.name, requesting_session)
+    blockers = _branch_claims(
+        _repo_claims(claim_records or [], repo.name, requesting_session), branch,
+    )
     if blockers:
         holders = sorted({str(item.get("consumer_id", "?")) for item in blockers})
         return {"retireable": False,
@@ -1424,20 +1453,11 @@ def inventory_repository(
     branch_rows: list[dict[str, Any]] = []
     for branch, head in sorted(branches.items()):
         attached = checkout_map.get(branch, [])
-        own_claims: list[dict[str, Any]] = []
-        other_claims: list[dict[str, Any]] = []
-        for path in attached or [str(repo)]:
-            covering = _checkout_claims(repository_claims, path, branch)
-            own_claims.extend(item for item in covering
-                              if item.get("session_id") == requesting_session)
-            other_claims.extend(item for item in covering
-                                if item.get("session_id") != requesting_session)
-        own_claims = list({str(item.get("claim_id")): item for item in own_claims}.values())
-        # The branch retirement contract blocks while any other session holds
-        # a live repository claim, even when that claim names another checkout.
-        other_claims = [item for item in repository_claims
+        relevant_claims = _branch_claims(repository_claims, branch)
+        own_claims = [item for item in relevant_claims
+                      if item.get("session_id") == requesting_session]
+        other_claims = [item for item in relevant_claims
                         if item.get("session_id") != requesting_session]
-        other_claims = list({str(item.get("claim_id")): item for item in other_claims}.values())
         facts = branch_facts[branch]
         topology = facts["topology"]
         reachable = facts["canonical_reachable"]
@@ -1482,7 +1502,7 @@ def inventory_repository(
                     reason = "canonical-equivalent tip changes tracked evidence paths"
                 else:
                     classification = "merged-and-safely-retireable"
-                    reason = "merged branch has no checkout or foreign live claim"
+                    reason = "merged branch has no checkout or conflicting live claim"
         elif unique_count is None:
             classification = "unclassifiable-topology"
             reason = topology["reason"]
