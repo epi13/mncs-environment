@@ -265,6 +265,58 @@ class ControlWorkspaceAliasTests(unittest.TestCase):
             self.assertEqual(selected["branch"], "main")
             self.assertEqual(selected["source_ref"], "explicit-workspace-selection")
 
+    def test_manifest_identity_selection_uses_nonmatching_directory_name(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            standard = root / "machine-native-complexity-standard"
+            (standard / ".mncs").mkdir(parents=True)
+            (standard / ".mncs" / "project.json").write_text(
+                json.dumps({
+                    "schema_version": "mncs.project/1",
+                    "repository": "mncs",
+                }) + "\n",
+                encoding="utf-8",
+            )
+            (standard / "README.md").write_text("MNCS Standard test checkout\n")
+            self._git(standard, "init", "-b", "main")
+            self._git(standard, "config", "user.name", "MNCS Environment Test")
+            self._git(
+                standard, "config", "user.email", "environment-test@example.invalid"
+            )
+            self._git(standard, "add", ".mncs/project.json", "README.md")
+            self._git(standard, "commit", "-m", "Create canonical identity checkout")
+
+            state = root / "state"
+            store = open_store(state, "file", verify_on_open=False)
+            try:
+                environment = sessions.resolve_environment(
+                    definition={
+                        "name": "manifest-identity-workspace-selection",
+                        "workspace_scope": {
+                            "kind": "workspace",
+                            "repositories": ["mncs"],
+                        },
+                        "intent": {
+                            "goal": "select MNCS Standard by its canonical manifest identity",
+                            "repositories": ["mncs"],
+                        },
+                    },
+                    workspace_root=root,
+                    state_dir=state,
+                    consumer_id="manifest-identity-test",
+                    backend="file",
+                    store=store,
+                )
+            finally:
+                close = getattr(store, "close", None)
+                if callable(close):
+                    close()
+
+            selected = environment["selected_checkouts"]["mncs"]
+            self.assertEqual(Path(selected["path"]), standard.resolve())
+            self.assertEqual(selected["branch"], "main")
+            self.assertEqual(selected["source_ref"], "explicit-workspace-selection")
+
     def test_only_exact_control_mount_alias_is_accepted(self) -> None:
         with self._control_mount():
             self.assertEqual(

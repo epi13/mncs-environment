@@ -2651,7 +2651,10 @@ def resolve_environment(
                 if isinstance(repo, dict)
                 and isinstance(repo.get("path"), str)
                 and Path(repo["path"]).parent == resolved_root
-                and Path(repo["path"]).name.casefold() == name.casefold()
+                and (
+                    Path(repo["path"]).name.casefold() == name.casefold()
+                    or repo.get("manifest_repository") == name
+                )
             ]
             if len(matches) != 1:
                 raise workspace_module.WorkspaceResolutionError(
