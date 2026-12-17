@@ -1,0 +1,129 @@
+{
+  "schema_version": "mncs.environment.environmental-observation/1",
+  "identity": "ev_generation4_resource_contention_20261217T114436Z",
+  "captured_at": "2026-12-17T11:44:36Z",
+  "measurement_basis": "One read-only host snapshot from /proc, ps, and df. The ps CPU percentage is the process average since start, not a short-interval utilization sample.",
+  "related_work": {
+    "parent_campaign_id": "cmp_ecosystem_convergence_20261214",
+    "session_id": "ses_d690aad09c2d85ba",
+    "environment_id": "renv_21ffc47fe0a2fbb2",
+    "work_intent_id": "int_8475157f281c835f",
+    "environment_checkout": "mncs-environment/.worktrees/generation4-resource-observation-20261217",
+    "environment_source_commit": "a2c6304ddc36f8b0607c004d303fe8836afcd2fd",
+    "observation_relation": "concurrent with the active Generation 4 Environment session; no compiler or VM process was started or changed by this observation"
+  },
+  "observation": {
+    "kind": "generation4-concurrent-resource-pressure-snapshot",
+    "source_interface": "Read-only /proc, ps, and df plus authenticated MNCS Environment campaign continuation",
+    "request": {
+      "active_generation4_session_id": "ses_898559eef36d195d",
+      "active_generation4_campaign_id": "cmp_ecosystem_convergence_20261214",
+      "active_generation4_work_intent": "Run the preserved arena-reclamation candidate for Compiler self-consumption.",
+      "language_repository_revision": "6a9f15ae6c406bb3b9e54863bdd2b09e8d3d4462",
+      "observed_workload_pid": 3121022,
+      "additional_compilation": "not attempted; preserve active workload, cache, and acceptance baseline",
+      "production_source_candidate": {
+        "repository": "mncs-store",
+        "revision": "552d919f8098e9354625ed59f833b7939546643c",
+        "path": "src/store/application.mncs",
+        "basis": "Store adaptive status health probe reused its existing artifact cache; source was not recompiled in this campaign."
+      }
+    },
+    "outcome": {
+      "resource_snapshot_status": "OBSERVED",
+      "compilation_status": "NOT_RUN",
+      "execution_receipt": null,
+      "compiler_generation_identity_for_pid": "UNKNOWN; process was not bound to a compiler identity in this observation",
+      "mncs_implementation_status": "UNKNOWN for this workload observation",
+      "mncds_process_status": "UNKNOWN for this workload observation",
+      "assurance_status": "UNKNOWN",
+      "conformance_status": "UNKNOWN",
+      "existing_compiler_experiment": {
+        "identity": "compiler-experiment:99e74e405b43dc2a53f09fc77063a558747e50a3f699a8c754e1c31051b9eb56",
+        "status": "completed_with_unresolved_obligations",
+        "assurance_status": null,
+        "conformance_status": null,
+        "relationship": "prior observation only; not attributed to the active process or changed by this campaign"
+      },
+      "interpretation": "Resource context for scheduling only. This is not compiler execution evidence and does not update Generation 4 acceptance."
+    }
+  },
+  "resource_observation": {
+    "basis": "Direct single-sample host counters; no cgroup limit or time-series sampling.",
+    "logical_cpu_count": 8,
+    "active_vm_process_pid": 3121022,
+    "active_vm_process_name": "mncs-vm",
+    "active_vm_process_cpu_percent_since_start": 99.2,
+    "active_vm_process_rss_kib": 1166184,
+    "active_vm_process_threads": 1,
+    "active_vm_process_file_descriptors": 3,
+    "process_count": 438,
+    "available_memory_bytes_approx": 13179928576,
+    "swap_used_bytes": 8589881344,
+    "swap_free_bytes": 49152,
+    "system_file_table_allocated": 25945,
+    "workspace_filesystem_available_bytes": 89455288320
+  },
+  "pressure_hypothesis_role": "candidate scheduling pressure; one sample does not establish recurrence or causality",
+  "pressure_hypothesis": {
+    "identity": "ph_generation4_resource_contention_20261217",
+    "title": "Defer duplicate compiler builds while the active VM saturates a core and swap is nearly exhausted",
+    "category": "resource-contention",
+    "subsystem": "Environment session admission and resource-aware verification scheduling",
+    "owner": "mncs-environment",
+    "basis": "At capture, the active VM process averaged 99.2% of one CPU core, system swap had only 48 KiB free, and 12.3 GiB memory remained available. The existing compiler campaign was active.",
+    "actionable_recommendation": "Keep concurrent maintenance read-only or bounded while this VM remains active; admit additional compiler builds only after a fresh resource sample shows adequate CPU, memory, swap, and worker headroom.",
+    "recurrence": "not-established-from-one-sample",
+    "not_measured": [
+      "compile throughput or delay",
+      "short-interval CPU utilization",
+      "cgroup limits",
+      "worker queue capacity",
+      "time saved or agent work avoided",
+      "whether all active swap belongs to this workload"
+    ]
+  },
+  "measurement_limits": [
+    "The active process was identified by its PID and process name; the exact executable digest and Generation 4 identity were not read or asserted.",
+    "CPU percentage is ps lifetime average, not interval utilization.",
+    "The sample does not show causal attribution for system swap usage or process count.",
+    "No parsing, type checking, lowering, SSA, emission, native application execution, cache invalidation, determinism, or source-family coverage run was performed."
+  ],
+  "not_measured": [
+    "compiler stage coverage",
+    "production source-family coverage",
+    "unsupported constructs",
+    "cross-module behavior",
+    "incremental invalidation",
+    "determinism",
+    "agent intervention avoided or required"
+  ],
+  "supporting_sources": [
+    {
+      "kind": "environment-campaign-session",
+      "reference": "ses_898559eef36d195d",
+      "relationship": "active Generation 4 session; no claim/worktree/artifact modified"
+    },
+    {
+      "kind": "language-source-revision",
+      "reference": "mncs-language@6a9f15ae6c406bb3b9e54863bdd2b09e8d3d4462"
+    },
+    {
+      "kind": "compiler-experiment-index",
+      "reference": "compiler-experiment:99e74e405b43dc2a53f09fc77063a558747e50a3f699a8c754e1c31051b9eb56",
+      "relationship": "prior experiment has unresolved obligations; not formalized by this observation"
+    },
+    {
+      "kind": "store-source-revision",
+      "reference": "mncs-store@552d919f8098e9354625ed59f833b7939546643c:src/store/application.mncs",
+      "relationship": "candidate for a future bounded production source run after resource pressure clears"
+    }
+  ],
+  "recorder": {
+    "campaign_id": "cmp_ecosystem_convergence_20261214",
+    "session_id": "ses_d690aad09c2d85ba",
+    "consumer_id": "local-agent",
+    "environment_id": "renv_21ffc47fe0a2fbb2",
+    "definition_id": "env_d479727df8e9d3ef"
+  }
+}
