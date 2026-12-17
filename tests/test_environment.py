@@ -12997,6 +12997,99 @@ class EntryFrictionTests(unittest.TestCase):
             session_dirs = list((state / "sessions").glob("ses_*"))
             self.assertEqual([path.name for path in session_dirs], [first["session_id"]])
 
+    def test_campaign_supports_distinct_repository_intents_in_one_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            workspace_root = base / "Projects"
+            workspace_root.mkdir()
+            state = base / "state"
+            campaign_id = "cmp_shared_multi_repo_intents"
+            principal = "control-principal-test"
+            checkouts = {}
+
+            for repository in ("mncs-example-a", "mncs-example-b"):
+                checkout = workspace_root / repository
+                metadata = checkout / ".mncs"
+                metadata.mkdir(parents=True)
+                (metadata / "project.json").write_text(json.dumps({
+                    "schema_version": "mncs.project/1",
+                    "repository": repository,
+                }) + "\n", encoding="utf-8")
+                definition_path = metadata / "environment.json"
+                definition_path.write_text(json.dumps({
+                    "name": f"{repository}-environment",
+                    "working_checkout": "current",
+                    "workspace_scope": {"repositories": [repository]},
+                    "intent": {
+                        "goal": f"maintain {repository}",
+                        "repositories": [repository],
+                    },
+                    "actions": {"enabled": False},
+                    "diagnostics": {"enabled": False},
+                    "family": {"enabled": False},
+                    "semantics": {"enabled": False},
+                    "verification": {"enabled": False},
+                }), encoding="utf-8")
+                def run_git(*arguments: str) -> None:
+                    subprocess.run(
+                        ["git", "-C", str(checkout), *arguments], check=True,
+                        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    )
+
+                run_git("init", "-q", "-b", "main")
+                run_git("config", "user.name", "Environment Test")
+                run_git("config", "user.email", "environment-test@example.invalid")
+                run_git("add", ".mncs/project.json", ".mncs/environment.json")
+                run_git("commit", "-qm", "Create registered fixture checkout")
+                checkouts[repository] = definition_path
+
+            with mock.patch.dict(os.environ, {
+                "MNCS_ENV_AUTH_PRINCIPAL_ID": principal,
+            }):
+                first_code, first, first_error = self._run_cli(
+                    "--persistence", "file", "--state-dir", str(state), "enter",
+                    "--definition", str(checkouts["mncs-example-a"]),
+                    "--workspace", str(workspace_root), "--consumer", "repo-a",
+                    "--campaign-id", campaign_id,
+                )
+                second_code, second, second_error = self._run_cli(
+                    "--persistence", "file", "--state-dir", str(state), "enter",
+                    "--definition", str(checkouts["mncs-example-b"]),
+                    "--workspace", str(workspace_root), "--consumer", "repo-b",
+                    "--campaign-id", campaign_id, "--new-session",
+                )
+
+                changed_definition = json.loads(
+                    checkouts["mncs-example-b"].read_text(encoding="utf-8")
+                )
+                changed_definition["name"] = "mncs-example-b-environment-v2"
+                checkouts["mncs-example-b"].write_text(
+                    json.dumps(changed_definition), encoding="utf-8",
+                )
+                same_repository_code, same_repository, same_repository_error = self._run_cli(
+                    "--persistence", "file", "--state-dir", str(state), "enter",
+                    "--definition", str(checkouts["mncs-example-b"]),
+                    "--workspace", str(workspace_root), "--consumer", "repo-b-v2",
+                    "--campaign-id", campaign_id, "--new-session",
+                )
+
+            self.assertEqual(first_code, 0, first_error)
+            self.assertEqual(second_code, 0, second_error)
+            self.assertNotEqual(first["session_id"], second["session_id"])
+            self.assertEqual(first["writable_repositories"], ["mncs-example-a"])
+            self.assertEqual(second["writable_repositories"], ["mncs-example-b"])
+            self.assertEqual(same_repository_code, 2)
+            self.assertEqual(same_repository, {})
+            same_repository_diagnostic = json.loads(
+                same_repository_error
+            )["diagnostics"]
+            self.assertEqual(
+                same_repository_diagnostic["code"], "campaign-context-mismatch",
+            )
+            self.assertEqual(
+                same_repository_diagnostic["session_id"], second["session_id"],
+            )
+
     def test_status_and_context_are_read_only_and_documented(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

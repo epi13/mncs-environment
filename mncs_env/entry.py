@@ -2290,6 +2290,7 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                     authenticated_principal_id=authenticated_principal_id,
                     definition_id=definition_id, workspace_root=root,
                     selected_session_id=None, pending_handoff=None,
+                    working_checkout=working_checkout,
                 )
             reused = session is not None
             if session is None:
