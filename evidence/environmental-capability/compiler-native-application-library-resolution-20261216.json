@@ -1,0 +1,124 @@
+{
+  "schema_version": "mncs.environment.environmental-observation/1",
+  "identity": "ev_environment_native_demand_projection_stale_compiler_artifact_20261216",
+  "captured_at": "2026-12-17T00:13:13Z",
+  "measurement_basis": "Full Environment pytest run followed by one bounded direct reproduction of the failed native application using the already-present CLI binary; no compiler build or cache cleanup performed.",
+  "related_work": {
+    "parent_campaign_id": "cmp_ecosystem_convergence_20261214",
+    "recovery_campaign_id": "cmp_environment_doctor_projection_binding_20261216",
+    "session_id": "ses_fa92a1e7d5049216",
+    "environment_id": "renv_cc9897a736c3c7fc",
+    "work_intent_id": "int_8475157f281c835f",
+    "environment_checkout": ".worktrees/doctor-projection-provider-binding-20261216",
+    "environment_source_commit": "265b5be736d601f0919453a14efd1d55d3138b90"
+  },
+  "observation": {
+    "kind": "native-application-stale-shared-toolchain-path",
+    "source_interface": "mncs run-app application admission",
+    "request": {
+      "application_identity": "mncs-environment.demand-correlation",
+      "descriptor": "mncs-environment/native-applications/demand-correlation.json",
+      "descriptor_sha256": "998d76ec001460a2da86cacb8d97a2ae6d297ffd1ae4d8986777b90f564dcd9b",
+      "application_source": "mncs-environment/native/mncs/environment/demand_correlation_v1.mncs",
+      "application_source_sha256": "5c2c9e6f5eedb3079045e2db44a7e14f6e07d9c31842fc76207a48d4a5949812",
+      "compiler_repository": "mncs-language",
+      "compiler_source_revision": "6a9f15ae6c406bb3b9e54863bdd2b09e8d3d4462",
+      "compiler_version": "mncs 0.1.0",
+      "compiler_binary": "/home/epi13/Documents/Projects/mncs-language/target/debug/mncs",
+      "compiler_binary_sha256": "80dd1a27517d4c141f11093c2255c667155769d0fa1b228f0f6adf444e34d717",
+      "compiler_binary_size_bytes": 131897360,
+      "compiler_binary_mtime": "2026-11-22T10:08:17-09:00",
+      "embedded_build_manifest_directory": "/home/epi13/Documents/Projects/.worktrees/lang-jit-observation/crates/mncs-cli",
+      "embedded_missing_sha256_source": "/home/epi13/Documents/Projects/.worktrees/lang-jit-observation/library/std/sha256.mncs",
+      "embedded_source_checkout_exists": false,
+      "current_language_library_sha256_source": "/home/epi13/Documents/Projects/mncs-language/library/std/sha256.mncs",
+      "current_language_library_sha256_source_exists": true,
+      "stdlib_repository": "mncs-stdlib",
+      "stdlib_revision": "7f1d3bae9ab676c45b73811cdb2e5827658c69ff",
+      "selected_stdlib_sha256_source": "/home/epi13/Documents/Projects/mncs-stdlib/library/std/sha256.mncs",
+      "selected_stdlib_sha256_source_digest": "eaca4fbc51546dbb6bd8001fbfd270c54a1db30ebf7cb9f52234bfab0a28aa43",
+      "runtime_error": "error: native SHA-256 standard library source is unavailable: No such file or directory (os error 2)",
+      "existing_forge_compiler_observation_seen": "compiler-experiment:99e74e405b43dc2a53f09fc77063a558747e50a3f699a8c754e1c31051b9eb56"
+    },
+    "outcome": {
+      "verification_status": "FAIL",
+      "mncs_semantic_status": "UNKNOWN",
+      "mncds_status": "NOT_ASSESSED",
+      "native_execution": "not-started; CLI admission failed while resolving the SHA-256 source from its embedded build-worktree path",
+      "test_run_summary": "1352 passed, 83 skipped, 2 failed in 932.20 seconds before the linked-worktree test-path correction",
+      "targeted_store_regression_after_correction": "PASS (1 test in 6.01 seconds)",
+      "interpretation": "The Environment native demand projection is unavailable with the current shared Cargo artifact. The Application's MNCS semantics were not executed, so this is not a conformance or compiler-acceptance result."
+    }
+  },
+  "supporting_sources": [
+    {
+      "kind": "environment-test",
+      "reference": "tests/test_demand.py::test_native_application_projects_real_session_events_and_rejects_predictions"
+    },
+    {
+      "kind": "environment-store-test",
+      "reference": "tests/test_store_maintenance_readiness.py::test_environment_retention_pins_and_non_destructive_readiness"
+    },
+    {
+      "kind": "language-cli-source",
+      "reference": "mncs-language/crates/mncs-cli/src/main.rs:1171"
+    },
+    {
+      "kind": "selected-standard-library-source",
+      "reference": "mncs-stdlib/library/std/sha256.mncs"
+    },
+    {
+      "kind": "forge-observation-index",
+      "reference": "compiler-experiment:99e74e405b43dc2a53f09fc77063a558747e50a3f699a8c754e1c31051b9eb56",
+      "relationship": "observed as existing evidence only; this reproduction was not attached to or treated as part of its acceptance"
+    },
+    {
+      "kind": "environment-pressure",
+      "reference": "prs_05ef7dd0d0b3a8a6"
+    }
+  ],
+  "resource_observation": {
+    "basis": "bounded host observation during the full test run; one test process, not a reported peak",
+    "logical_cpu_count": 8,
+    "test_process_cpu_percent": 95.4,
+    "test_process_rss_kib": 1038332,
+    "test_process_threads": 1,
+    "test_process_file_descriptors": 18,
+    "process_count": 432,
+    "available_memory_bytes_approx": 13958643712,
+    "swap_used_bytes": 8589934592,
+    "workspace_filesystem_available_bytes": 91268055040
+  },
+  "measurement_limits": [
+    "The compiler binary's embedded build path identifies a missing historical worktree; no source checkout, branch, or cache was removed or changed to investigate it.",
+    "No Cargo build, Stage-0 run, fixed-point check, formal Generation 4 verifier, or compiler acceptance mutation was performed.",
+    "The existing Forge compiler observation was listed for coordination only; its source identity was not equated with this binary and its acceptance baseline was not changed.",
+    "The full suite ran before the linked-worktree-aware Store test-helper correction; only that regression test was rerun afterward.",
+    "No application source execution, production deployment, throughput measurement, or compiler semantic verdict is established by this failed invocation."
+  ],
+  "recorder": {
+    "campaign_id": "cmp_environment_doctor_projection_binding_20261216",
+    "parent_campaign_id": "cmp_ecosystem_convergence_20261214",
+    "session_id": "ses_fa92a1e7d5049216",
+    "consumer_id": "local-agent",
+    "environment_id": "renv_cc9897a736c3c7fc",
+    "work_intent_id": "int_8475157f281c835f"
+  },
+  "pressure_hypothesis_role": "occurrence",
+  "pressure_hypothesis": {
+    "identity": "ph_language_cli_embedded_worktree_stdlib_source_20261216",
+    "title": "Shared compiler targets can retain compile-time paths into removed Language worktrees",
+    "category": "compiler-toolchain-cache-provenance",
+    "subsystem": "MNCS Language CLI native-application SHA-256 source admission",
+    "owner": "mncs-language",
+    "basis": "The exact selected CLI binary embeds a build-manifest path under a removed worktree, while the current Language and selected Stdlib source paths exist; the Environment native application fails at source canonicalization before execution.",
+    "actionable_recommendation": "Resolve standard-library sources from the exact admitted application library or selected toolchain identity, and include source checkout identity in shared executable/cache admission so artifacts built from removed worktrees are rejected or rebuilt by the owning toolchain authority.",
+    "recurrence": "not-established-across-sessions",
+    "not_measured": [
+      "whether other shared target artifacts embed removed-worktree paths",
+      "whether the active Generation 4 campaign uses or depends on this binary",
+      "recurrence across Environment sessions",
+      "agent intervention avoided or required"
+    ]
+  }
+}

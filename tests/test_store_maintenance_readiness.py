@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from mncs_env import sessions
+from mncs_env import sessions, store_backend
 from mncs_env.session_store import open_store
 
 
@@ -19,7 +19,9 @@ def _store_package_dir() -> Path:
     env_override = os.environ.get("MNCS_STORE_PYTHON")
     if env_override:
         return Path(env_override).resolve()
-    return (Path(__file__).resolve().parents[2] / "mncs-store" / "python").resolve()
+    package = store_backend._workspace_store_package()
+    assert package is not None, "the workspace's sibling mncs-store checkout is unavailable"
+    return package
 
 
 def test_environment_retention_pins_and_non_destructive_readiness(
