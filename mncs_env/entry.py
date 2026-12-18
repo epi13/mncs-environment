@@ -97,13 +97,13 @@ def current_working_checkout(
     definition: dict,
     definition_path: Path | None,
 ) -> dict[str, str] | None:
-    """Resolve a project-local definition to the Git checkout that contains it."""
+    """Resolve a project-local definition to its registered project root."""
     mode = definition.get("working_checkout")
     if mode is None:
         return None
     if mode != "current":
         raise EntryError(
-            "working_checkout supports only the current Git checkout",
+            "working_checkout supports only the current registered project",
             "definition-invalid",
         )
     if definition_path is None:
@@ -113,14 +113,35 @@ def current_working_checkout(
         )
     raw_path = Path(definition_path).expanduser()
     if (raw_path.is_symlink() or raw_path.parent.name != ".mncs"
-            or not raw_path.is_file()):
+            or raw_path.parent.is_symlink() or not raw_path.is_file()):
         raise EntryError(
-            "working_checkout=current requires a project-local definition inside .mncs at a Git checkout root",
+            "working_checkout=current requires a regular project-local definition inside .mncs",
             "working-checkout-unavailable",
             path=str(raw_path),
         )
+    project_root = raw_path.parent.parent
+    git_marker = project_root / ".git"
+    if not git_marker.exists() and not git_marker.is_symlink():
+        try:
+            observed = workspace.verify_registered_local_project(project_root)
+        except workspace.WorkspaceResolutionError as error:
+            raise EntryError(
+                str(error),
+                "working-checkout-unavailable",
+                **error.diagnostics,
+            ) from error
+        return {
+            key: observed[key]
+            for key in (
+                "repository", "path", "workspace_root", "repository_root",
+                "branch", "head", "manifest_identity", "checkout_identity",
+                "git_common_directory_identity", "observed_path",
+                "version_control", "project_identity", "content_digest",
+                "content_file_count", "content_byte_count", "content_entry_count",
+            )
+        }
     try:
-        observed = workspace.verify_registered_checkout(raw_path.parent.parent)
+        observed = workspace.verify_registered_checkout(project_root)
     except workspace.WorkspaceResolutionError as error:
         raise EntryError(
             str(error),
@@ -583,7 +604,8 @@ def _working_checkout_identity_matches_claim(
     working_checkout: dict[str, str] | None,
 ) -> bool:
     """Verify a held claim against this checkout under its recorded workspace root."""
-    if not isinstance(working_checkout, dict) or claim_scope.get("kind") != "worktree":
+    if (not isinstance(working_checkout, dict)
+            or claim_scope.get("kind") not in {"worktree", "project"}):
         return False
     repository = working_checkout.get("repository")
     current_path = working_checkout.get("path")
@@ -606,6 +628,10 @@ def _working_checkout_identity_matches_claim(
         return False
     if (current_checkout_id == claim_checkout_id
             and current_common_id == claim_common_id):
+        if claim_scope.get("kind") == "project":
+            return (working_checkout.get("version_control") == "none"
+                    and working_checkout.get("project_identity") == claim_scope.get("project_identity")
+                    and working_checkout.get("content_digest") == claim_scope.get("content_digest"))
         return True
     checkout_path = Path(current_path)
     for root in _authorized_checkout_identity_roots(store, session_id, snapshot):
@@ -621,6 +647,10 @@ def _working_checkout_identity_matches_claim(
                     working_checkout.get("branch")
                     if isinstance(working_checkout.get("branch"), str) else None
                 ),
+                expected_content_digest=(claim_scope.get("content_digest")
+                                         if claim_scope.get("kind") == "project" else None),
+                expected_project_identity=(claim_scope.get("project_identity")
+                                           if claim_scope.get("kind") == "project" else None),
             )
         except (OSError, ValueError, workspace.WorkspaceResolutionError):
             continue
@@ -650,7 +680,7 @@ def _active_checkout_claim_sessions(store, working_checkout: dict[str, str] | No
         session_id = record.get("session_id")
         scope = record.get("scope")
         if (not isinstance(session_id, str) or not isinstance(scope, dict)
-                or scope.get("kind") != "worktree"
+                or scope.get("kind") not in {"worktree", "project"}
                 or not isinstance(scope.get("checkout"), str)
                 or os.path.abspath(scope["checkout"]) != os.path.abspath(checkout_path)):
             continue
@@ -728,20 +758,29 @@ def _authoritative_duplicate_session(
     branch = (
         working_checkout.get("branch") if isinstance(working_checkout, dict) else None
     )
+    project_context = (
+        isinstance(working_checkout, dict)
+        and working_checkout.get("version_control") == "none"
+    )
     target_scope = None
     if (
         isinstance(repository, str)
         and repository
         and isinstance(checkout_path, str)
         and checkout_path
-        and isinstance(branch, str)
-        and branch
+        and (project_context or (isinstance(branch, str) and branch))
     ):
         target_scope = claims_module.normalize_scope(
             {
-                "kind": "worktree",
+                "kind": "project" if project_context else "worktree",
                 "checkout": checkout_path,
                 "branch": branch,
+                **({key: working_checkout[key] for key in (
+                    "project_identity", "content_digest", "version_control",
+                    "checkout_identity", "git_common_directory_identity",
+                    "manifest_identity",
+                ) if isinstance(working_checkout.get(key), str)
+                    and working_checkout.get(key)} if project_context else {}),
             },
             repository,
         )
@@ -764,7 +803,7 @@ def _authoritative_duplicate_session(
                 }
             )
             same_checkout_path = (
-                scope.get("kind") == "worktree"
+                scope.get("kind") in {"worktree", "project"}
                 and scope.get("checkout") == checkout_path
             )
             owner_snapshot = snapshots.get(owner)

@@ -188,11 +188,15 @@ preserves the last complete view rather than publishing missing repositories
 as if they had been removed. Optional unavailable capabilities remain visible
 and do not block useful work.
 
-Workspace selection can be a Git checkout, a bounded directory of checkouts,
-or an explicit list of immediate repository directories. Explicit selection
-avoids unrelated discovery in a large family root. Provider-managed compiler
-campaigns retain their existing isolated root and exact worktree closure;
-static selection does not replace campaign provisioning.
+Workspace selection can be a Git checkout, an explicitly registered local
+project without Git, a bounded directory of projects, or an explicit list of
+immediate project directories. A local project identity comes from its
+`.mncs/project.json` Environment registration; bounded live tree facts provide
+content identity, change detection, and project-scoped claims. Git contributes
+optional branch, revision, merge, and publication capabilities. Explicit
+selection avoids unrelated discovery in a large family root. Provider-managed
+compiler campaigns retain their existing isolated root and exact worktree
+closure; static selection does not replace campaign provisioning.
 
 See [ENTRY.md](ENTRY.md) for the observable contract and provider declaration.
 

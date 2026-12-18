@@ -166,26 +166,27 @@ def normalize_scope(scope: dict[str, Any] | None, repository: str) -> dict[str, 
     """Validate a scope mapping into canonical form (repo-relative paths)."""
     scope = dict(scope or {})
     kind = scope.get("kind", "repository")
-    if kind not in ("repository", "worktree", "paths"):
+    checkout_kinds = {"worktree", "project"}
+    if kind not in ("repository", "worktree", "project", "paths"):
         raise ValueError(f"unknown claim scope kind {kind!r}")
     paths = scope.get("paths")
-    if kind == "paths" or (kind == "worktree" and paths is not None):
+    if kind == "paths" or (kind in checkout_kinds and paths is not None):
         if not isinstance(paths, list) or not paths or not all(
             isinstance(p, str) and p and not p.startswith("/") for p in paths
         ):
             message = (
                 "paths scope needs a non-empty list of repo-relative paths"
                 if kind == "paths"
-                else "worktree path scope needs a non-empty list of repo-relative paths"
+                else f"{kind} path scope needs a non-empty list of repo-relative paths"
             )
             raise ValueError(message)
         paths = sorted({p.strip("/") for p in paths})
     else:
         paths = None
     checkout = scope.get("checkout")
-    if kind == "worktree" and (not isinstance(checkout, str) or not checkout):
-        raise ValueError("worktree scope needs a checkout path")
-    if kind != "worktree":
+    if kind in checkout_kinds and (not isinstance(checkout, str) or not checkout):
+        raise ValueError(f"{kind} scope needs a checkout path")
+    if kind not in checkout_kinds:
         checkout = None
     result = {
         "kind": kind,
@@ -195,17 +196,30 @@ def normalize_scope(scope: dict[str, Any] | None, repository: str) -> dict[str, 
         "paths": paths,
         "exclusive": bool(scope.get("exclusive", kind == "repository")),
     }
-    if kind == "worktree":
-        for key in (
+    if kind in checkout_kinds:
+        identity_fields = [
             "git_common_directory_identity", "checkout_identity",
             "manifest_identity",
-        ):
+        ]
+        if kind == "project":
+            identity_fields.extend(("project_identity", "content_digest", "version_control"))
+        for key in identity_fields:
             if key not in scope:
                 continue
             value = scope[key]
             if not isinstance(value, str) or not value:
-                raise ValueError(f"worktree scope {key} must be nonempty text")
+                raise ValueError(f"{kind} scope {key} must be nonempty text")
             result[key] = value
+        if kind == "project" and result.get("version_control", "none") != "none":
+            raise ValueError("project scope version_control must be 'none'")
+        if kind == "project" and any(
+            not isinstance(result.get(key), str) or not result[key]
+            for key in ("project_identity", "content_digest", "checkout_identity",
+                        "git_common_directory_identity", "manifest_identity")
+        ):
+            raise ValueError("project scope needs complete registration and content identity")
+        if kind == "project" and not result["content_digest"].startswith("sha256:"):
+            raise ValueError("project scope content_digest must be a SHA-256 tree identity")
     return result
 
 
@@ -227,7 +241,7 @@ def claim_identity(repository: str, scope: dict[str, Any]) -> str:
          "branch": scope["branch"], "paths": scope["paths"],
          **{key: scope[key] for key in (
              "git_common_directory_identity", "checkout_identity",
-             "manifest_identity",
+             "manifest_identity", "project_identity", "version_control",
          ) if key in scope}}
     )[:12]
     return f"claim:{repository}:{scope['kind']}:{digest}"
@@ -314,6 +328,18 @@ def scopes_conflict(left: dict[str, Any], right: dict[str, Any]) -> str | None:
     if same_checkout:
         if _paths_overlap(left.get("paths"), right.get("paths")):
             return "same checkout with overlapping paths"
+        return None
+    if "project" in {left.get("kind"), right.get("kind")}:
+        left_identity = left.get("project_identity")
+        right_identity = right.get("project_identity")
+        left_common = left.get("git_common_directory_identity")
+        right_common = right.get("git_common_directory_identity")
+        if ((isinstance(left_identity, str) and left_identity
+             and left_identity == right_identity)
+                or (isinstance(left_common, str) and left_common.startswith("local-project:")
+                    and left_common == right_common)):
+            if _paths_overlap(left.get("paths"), right.get("paths")):
+                return "same registered local project identity overlaps"
         return None
     left_branch = left.get("branch") or None
     right_branch = right.get("branch") or None
@@ -414,7 +440,7 @@ def recover_stale_conflicts_for_operation(
             or len(reason) > 512 or "\x00" in reason):
         raise ValueError("operation claim recovery identity or reason is invalid")
     resolved = normalize_scope(scope, repository)
-    if resolved.get("kind") != "worktree" or resolved.get("exclusive"):
+    if resolved.get("kind") not in {"worktree", "project"} or resolved.get("exclusive"):
         raise ValueError(
             "operation claim recovery requires a nonexclusive exact worktree scope"
         )
@@ -1174,7 +1200,7 @@ def acquire(
             raise ValueError("owner-authorized recovery requires the recovery claim basis")
         if request_id is None:
             raise ValueError("owner-authorized recovery requires a stable request identity")
-    if resolved["kind"] == "worktree":
+    if resolved["kind"] in {"worktree", "project"}:
         from pathlib import Path
         checkout = Path(str(resolved["checkout"]))
         if workspace_root and workspace_root not in ("", "."):

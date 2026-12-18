@@ -127,7 +127,7 @@ def _holder_list(holders: dict[str, Any], repo: str) -> list[dict[str, Any]]:
 def _scope_evidence(scope: dict[str, Any], repository: str) -> dict[str, Any]:
     """Return bounded, repository-relative scope facts for denial provenance."""
     kind = scope.get("kind")
-    if kind not in {"repository", "worktree", "paths"}:
+    if kind not in {"repository", "worktree", "project", "paths"}:
         kind = "repository"
     result: dict[str, Any] = {
         "kind": kind,
@@ -143,6 +143,7 @@ def _scope_evidence(scope: dict[str, Any], repository: str) -> dict[str, Any]:
     # without persisting those paths into session evidence.
     for key in (
         "checkout_identity", "git_common_directory_identity", "manifest_identity",
+        "project_identity", "content_digest", "version_control",
     ):
         value = scope.get(key)
         if isinstance(value, str) and _EVIDENCE_IDENTIFIER.fullmatch(value):
@@ -315,7 +316,7 @@ def _requested_scope(repo: str, target: str,
         # clones do not become false coordination conflicts. Existing caller
         # values remain subject to the normal observation match below.
         checkout = merged.get("checkout")
-        if merged.get("kind") == "worktree" and isinstance(checkout, str):
+        if merged.get("kind") in {"worktree", "project"} and isinstance(checkout, str):
             observed = checkout_facts_for_target(checkout, repo_facts)
             if (observed is not None and observed[0] == repo
                     and os.path.normpath(str(observed[1].get("path", "")))
@@ -333,15 +334,17 @@ def _requested_scope(repo: str, target: str,
         facts = match[1] if match is not None and match[0] == repo else {}
         checkout = facts.get("path")
         if isinstance(checkout, str) and os.path.isabs(checkout):
+            checkout_kind = "project" if facts.get("version_control") == "none" else "worktree"
             return claims_module.normalize_scope({
-                "kind": "worktree",
+                "kind": checkout_kind,
                 "checkout": os.path.normpath(checkout),
                 "branch": facts.get("branch"),
                 **{
                     key: facts[key]
                     for key in (
                         "git_common_directory_identity", "checkout_identity",
-                        "manifest_identity",
+                        "manifest_identity", "project_identity", "content_digest",
+                        "version_control",
                     )
                     if isinstance(facts.get(key), str) and facts[key]
                 },
@@ -360,7 +363,8 @@ def _worktree_scope_matches_observation(
 ) -> bool:
     """Require an operation worktree scope to match an observed checkout."""
     checkout = scope.get("checkout")
-    if not isinstance(checkout, str) or not os.path.isabs(checkout):
+    if scope.get("kind") not in {"worktree", "project"} \
+            or not isinstance(checkout, str) or not os.path.isabs(checkout):
         return False
     match = checkout_facts_for_target(checkout, repo_facts)
     if match is None or match[0] != repo:
@@ -370,7 +374,8 @@ def _worktree_scope_matches_observation(
         return False
     for key in (
         "branch", "checkout_identity", "git_common_directory_identity",
-        "manifest_identity",
+        "manifest_identity", "project_identity", "content_digest",
+        "version_control",
     ):
         declared = scope.get(key)
         actual = observed.get(key)
@@ -481,12 +486,22 @@ def evaluate(
     if (action in MUTATING_ACTIONS or action in ("merge", "publish")) \
             and os.path.isabs(target) and scope is not None:
         scope_kind = scope.get("kind", "repository")
-        if scope_kind not in {"repository", "worktree"}:
+        if scope_kind not in {"repository", "worktree", "project"}:
             return {
                 "verdict": "deny",
                 "reason": "absolute mutation or delivery target requires repository or worktree scope",
             }
-        if scope_kind == "worktree":
+        if scope_kind == "project" and action in ("merge", "publish"):
+            return {
+                "verdict": "deny",
+                "reason": "Git integration actions do not apply to a non-Git project",
+            }
+        if scope_kind == "project" and action in ("delete", "retire"):
+            return {
+                "verdict": "deny",
+                "reason": "project deletion and retirement are not supported for local projects",
+            }
+        if scope_kind in {"worktree", "project"}:
             target_path = (
                 target_checkout[1].get("path")
                 if target_checkout is not None else None
@@ -692,7 +707,7 @@ def evaluate(
             return {"verdict": "deny",
                     "reason": f"{repo} is outside this session's writable authority"}
         requested_kind = (requested or {}).get("kind")
-        if requested_kind == "worktree":
+        if requested_kind in {"worktree", "project"}:
             operation_scope_explicit = (
                 _worktree_scope_matches_observation(
                     requested or {}, repo, repo_facts,
@@ -1006,7 +1021,10 @@ def _same_worktree_context(
     left: dict[str, Any], right: dict[str, Any],
 ) -> bool:
     """Whether two worktree scopes describe the same checkout and branch."""
-    if left.get("kind") != "worktree" or right.get("kind") != "worktree":
+    checkout_kinds = {"worktree", "project"}
+    if left.get("kind") not in checkout_kinds or right.get("kind") not in checkout_kinds:
+        return False
+    if left.get("kind") != right.get("kind"):
         return False
     left_checkout = left.get("checkout")
     right_checkout = right.get("checkout")
@@ -1015,7 +1033,7 @@ def _same_worktree_context(
         return False
     for key in (
         "branch", "checkout_identity", "git_common_directory_identity",
-        "manifest_identity",
+        "manifest_identity", "project_identity", "version_control",
     ):
         left_value = left.get(key)
         right_value = right.get(key)

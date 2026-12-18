@@ -9,8 +9,10 @@ resets, cleans, or checks out over anything.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import time
 from contextlib import contextmanager
@@ -27,6 +29,11 @@ MAX_ROOT_DIRECTORIES = 64
 MAX_CASE_VARIANT_DIRECTORIES = 512
 WORKSPACE_SCAN_TIMEOUT_SECONDS = 10.0
 CHECKOUT_OPERATION_LEASE_WAIT_SECONDS = 15.0
+MAX_LOCAL_PROJECT_FILES = 10000
+MAX_LOCAL_PROJECT_ENTRIES = 20000
+MAX_LOCAL_PROJECT_BYTES = 512 * 1024 * 1024
+MAX_LOCAL_PROJECT_FILE_BYTES = 128 * 1024 * 1024
+LOCAL_PROJECT_REGISTRATION_KIND = "non-git-project"
 
 # MNCS Control bind-mounts the configured host workspace at /workspace and
 # exposes its host pathname inside the sandbox as a symlink to that mount.
@@ -264,6 +271,371 @@ def _manifest(repo: Path) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def local_project_registration(repo: Path) -> dict[str, str] | None:
+    """Return an explicit non-Git Environment registration, if well formed.
+
+    A project manifest alone is not enough to admit an ordinary directory.
+    The registration is an explicit owner declaration and supplies an
+    identity that remains stable as the project's contents change.
+    """
+    root = Path(repo)
+    if root.is_symlink() or not root.is_dir():
+        return None
+    marker = root / ".git"
+    if marker.exists() or marker.is_symlink():
+        return None
+    metadata = root / ".mncs"
+    manifest_path = metadata / "project.json"
+    if metadata.is_symlink() or manifest_path.is_symlink():
+        return None
+    try:
+        before = manifest_path.lstat()
+        if (not stat.S_ISREG(before.st_mode) or before.st_size > 4 * 1024 * 1024):
+            return None
+        descriptor = os.open(manifest_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        opened = os.fstat(descriptor)
+        if ((opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)
+                or opened.st_size > 4 * 1024 * 1024):
+            os.close(descriptor)
+            return None
+        with os.fdopen(descriptor, "r", encoding="utf-8") as stream:
+            payload = json.load(stream)
+        after = manifest_path.lstat()
+        if ((after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+                != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)):
+            return None
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    manifest = payload if isinstance(payload, dict) else None
+    registration = manifest.get("environment_registration") if manifest else None
+    if not isinstance(registration, dict):
+        return None
+    if registration.get("kind") != LOCAL_PROJECT_REGISTRATION_KIND:
+        return None
+    repository = manifest.get("repository")
+    identity = registration.get("identity")
+    if (not isinstance(repository, str) or not repository.strip()
+            or len(repository) > 128
+            or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
+                   for ch in repository)
+            or not repository[0].isalnum()
+            or not isinstance(identity, str) or not identity.strip()
+            or len(identity) > 256
+            or any(ch not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:._/-"
+                   for ch in identity)
+            or not identity[0].isalnum()):
+        return None
+    return {"repository": repository, "identity": identity}
+
+
+def local_project_tree_facts(repo: Path) -> dict[str, Any]:
+    """Hash one bounded, symlink-safe tree for a registered local project.
+
+    Symlinks are recorded as links and never followed. Relative links that
+    resolve outside the project are rejected. Nested Git repositories and
+    explicitly registered local projects are recorded as boundary markers
+    and not traversed, so one project's identity cannot absorb another's
+    contents.
+    """
+    root = Path(repo)
+    try:
+        absolute_root = Path(os.path.abspath(root))
+        resolved_root = absolute_root.resolve(strict=True)
+    except OSError as error:
+        raise WorkspaceResolutionError(
+            "registered local project is unavailable",
+            diagnostics={"code": "local-project-unavailable", "path": str(root),
+                         "error": type(error).__name__},
+        ) from None
+    if absolute_root != resolved_root or not resolved_root.is_dir():
+        raise WorkspaceResolutionError(
+            "registered local project root is not canonical",
+            diagnostics={"code": "local-project-path-invalid", "path": str(root)},
+        )
+    registration = local_project_registration(resolved_root)
+    if registration is None:
+        raise WorkspaceResolutionError(
+            "directory does not carry a valid explicit non-Git Environment registration",
+            diagnostics={"code": "local-project-unregistered", "path": str(root)},
+        )
+
+    entries: list[dict[str, Any]] = []
+    total_bytes = 0
+    file_count = 0
+    entry_count = 0
+    pending = [resolved_root]
+    directory_state: dict[Path, tuple[int, int, int, int]] = {}
+    while pending:
+        directory = pending.pop()
+        try:
+            directory_before = directory.lstat()
+            if not stat.S_ISDIR(directory_before.st_mode):
+                raise OSError("directory identity changed")
+            directory_state[directory] = (
+                directory_before.st_dev, directory_before.st_ino,
+                directory_before.st_mtime_ns, directory_before.st_ctime_ns,
+            )
+            with os.scandir(directory) as iterator:
+                children = []
+                for child in iterator:
+                    entry_count += 1
+                    if entry_count > MAX_LOCAL_PROJECT_ENTRIES:
+                        raise WorkspaceResolutionError(
+                            "registered local project exceeds its entry observation bound",
+                            diagnostics={"code": "local-project-tree-too-large",
+                                         "max_entries": MAX_LOCAL_PROJECT_ENTRIES},
+                        )
+                    children.append(child)
+            children.sort(key=lambda item: item.name)
+        except WorkspaceResolutionError:
+            raise
+        except OSError as error:
+            raise WorkspaceResolutionError(
+                "registered local project tree could not be read",
+                diagnostics={"code": "local-project-tree-unreadable",
+                             "path": str(directory), "error": type(error).__name__},
+            ) from None
+        for child in children:
+            path = Path(child.path)
+            relative = path.relative_to(resolved_root).as_posix()
+            try:
+                before = path.lstat()
+            except OSError as error:
+                raise WorkspaceResolutionError(
+                    "registered local project changed while it was being observed",
+                    diagnostics={"code": "local-project-tree-raced", "path": relative,
+                                 "error": type(error).__name__},
+                ) from None
+            if stat.S_ISLNK(before.st_mode):
+                target = os.readlink(path)
+                if os.path.isabs(target):
+                    raise WorkspaceResolutionError(
+                        "registered local project contains an absolute symbolic link",
+                        diagnostics={"code": "local-project-symlink-escape", "path": relative},
+                    )
+                resolved_target = (path.parent / target).resolve(strict=False)
+                try:
+                    resolved_target.relative_to(resolved_root)
+                except ValueError:
+                    raise WorkspaceResolutionError(
+                        "registered local project symbolic link escapes its boundary",
+                        diagnostics={"code": "local-project-symlink-escape", "path": relative},
+                    ) from None
+                entries.append({"path": relative, "kind": "symlink", "target": target})
+                continue
+            if stat.S_ISDIR(before.st_mode):
+                if child.name == ".git":
+                    entries.append({"path": relative, "kind": "git-boundary"})
+                    continue
+                nested_registration = local_project_registration(path)
+                if nested_registration is not None:
+                    entries.append({"path": relative, "kind": "local-project-boundary",
+                                    "identity": nested_registration["identity"],
+                                    "repository": nested_registration["repository"]})
+                    continue
+                entries.append({"path": relative, "kind": "directory",
+                                "mode": stat.S_IMODE(before.st_mode)})
+                pending.append(path)
+                continue
+            if not stat.S_ISREG(before.st_mode):
+                raise WorkspaceResolutionError(
+                    "registered local project contains a special file",
+                    diagnostics={"code": "local-project-file-type-invalid", "path": relative},
+                )
+            if before.st_size > MAX_LOCAL_PROJECT_FILE_BYTES:
+                raise WorkspaceResolutionError(
+                    "registered local project file exceeds its per-file observation bound",
+                    diagnostics={"code": "local-project-tree-too-large", "path": relative,
+                                 "max_file_bytes": MAX_LOCAL_PROJECT_FILE_BYTES},
+                )
+            file_count += 1
+            total_bytes += before.st_size
+            if file_count > MAX_LOCAL_PROJECT_FILES or total_bytes > MAX_LOCAL_PROJECT_BYTES:
+                raise WorkspaceResolutionError(
+                    "registered local project exceeds its tree observation bound",
+                    diagnostics={"code": "local-project-tree-too-large",
+                                 "file_count": file_count, "total_bytes": total_bytes,
+                                 "max_files": MAX_LOCAL_PROJECT_FILES,
+                                 "max_total_bytes": MAX_LOCAL_PROJECT_BYTES},
+                )
+            digest = hashlib.sha256()
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+            try:
+                descriptor = os.open(path, flags)
+                opened = os.fstat(descriptor)
+                if (not stat.S_ISREG(opened.st_mode)
+                        or (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino)):
+                    os.close(descriptor)
+                    raise OSError("file identity changed")
+                with os.fdopen(descriptor, "rb") as stream:
+                    read_bytes = 0
+                    while True:
+                        chunk = stream.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        read_bytes += len(chunk)
+                        if read_bytes > MAX_LOCAL_PROJECT_FILE_BYTES:
+                            raise OSError("file grew beyond its observation bound")
+                        digest.update(chunk)
+                    after = os.fstat(stream.fileno())
+                current = path.lstat()
+                if ((after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+                        != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                        or (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
+                        != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+                        or read_bytes != before.st_size):
+                    raise OSError("file changed during observation")
+            except OSError as error:
+                raise WorkspaceResolutionError(
+                    "registered local project changed or became unreadable during observation",
+                    diagnostics={"code": "local-project-tree-raced", "path": relative,
+                                 "error": type(error).__name__},
+                ) from None
+            entries.append({"path": relative, "kind": "file",
+                            "mode": stat.S_IMODE(before.st_mode),
+                            "size": before.st_size, "sha256": digest.hexdigest()})
+    for directory, expected_state in directory_state.items():
+        try:
+            current = directory.lstat()
+        except OSError as error:
+            raise WorkspaceResolutionError(
+                "registered local project changed while its tree was being observed",
+                diagnostics={"code": "local-project-tree-raced",
+                             "path": str(directory.relative_to(resolved_root) or "."),
+                             "error": type(error).__name__},
+            ) from None
+        current_state = (current.st_dev, current.st_ino,
+                         current.st_mtime_ns, current.st_ctime_ns)
+        if not stat.S_ISDIR(current.st_mode) or current_state != expected_state:
+            relative = directory.relative_to(resolved_root).as_posix() or "."
+            raise WorkspaceResolutionError(
+                "registered local project directory changed while its tree was being observed",
+                diagnostics={"code": "local-project-tree-raced", "path": relative},
+            )
+    entries.sort(key=lambda item: item["path"])
+    tree_digest = digest_hex({"schema": "mncs.local-project-tree/1",
+                              "registration": registration, "entries": entries}, length=64)
+    return {"content_digest": "sha256:" + tree_digest,
+            "content_file_count": file_count, "content_byte_count": total_bytes,
+            "content_entry_count": entry_count,
+            "project_identity": registration["identity"],
+            "repository": registration["repository"]}
+
+
+def verify_registered_local_project(
+    project: str | Path,
+    *,
+    repository: str | None = None,
+    workspace_root: str | Path | None = None,
+    expected_project_identity: str | None = None,
+    expected_content_digest: str | None = None,
+) -> dict[str, Any]:
+    """Verify explicit local-project admission and return fresh tree identity."""
+    raw = Path(project).expanduser()
+    absolute = Path(os.path.abspath(raw))
+    try:
+        resolved = absolute.resolve(strict=True)
+    except OSError as error:
+        raise WorkspaceResolutionError(
+            "registered local project is unavailable",
+            diagnostics={"code": "local-project-unavailable", "path": str(raw),
+                         "error": type(error).__name__},
+        ) from None
+    if absolute != resolved:
+        raise WorkspaceResolutionError(
+            "registered local project path traverses a symbolic link",
+            diagnostics={"code": "local-project-path-invalid", "path": str(raw)},
+        )
+    registration = local_project_registration(resolved)
+    if registration is None:
+        raise WorkspaceResolutionError(
+            "selected directory is not an explicitly registered non-Git project",
+            diagnostics={"code": "local-project-unregistered", "path": str(resolved)},
+        )
+    actual_repository = registration["repository"]
+    if repository is not None and repository != actual_repository:
+        raise WorkspaceResolutionError(
+            "local project manifest identity does not match the selected repository",
+            diagnostics={"code": "local-project-identity-mismatch", "path": str(resolved),
+                         "repository": repository, "manifest_repository": actual_repository},
+        )
+    if (expected_project_identity is not None
+            and registration["identity"] != expected_project_identity):
+        raise WorkspaceResolutionError(
+            "local project registration identity changed",
+            diagnostics={"code": "local-project-identity-changed", "path": str(resolved),
+                         "expected_identity": expected_project_identity,
+                         "observed_identity": registration["identity"]},
+        )
+    if workspace_root is None:
+        raw_workspace = resolved.parent
+    else:
+        raw_workspace = Path(workspace_root).expanduser()
+    absolute_workspace = Path(os.path.abspath(raw_workspace))
+    try:
+        canonical_workspace = absolute_workspace.resolve(strict=True)
+    except OSError as error:
+        raise WorkspaceResolutionError(
+            "authorized local-project workspace is unavailable",
+            diagnostics={"code": "workspace-missing", "root": str(raw_workspace),
+                         "error": type(error).__name__},
+        ) from None
+    if absolute_workspace != canonical_workspace or not canonical_workspace.is_dir():
+        raise WorkspaceResolutionError(
+            "authorized local-project workspace is not canonical",
+            diagnostics={"code": "workspace-symlink", "root": str(raw_workspace)},
+        )
+    try:
+        observed_path = resolved.relative_to(canonical_workspace).as_posix()
+    except ValueError:
+        raise WorkspaceResolutionError(
+            "registered local project escapes the authorized workspace",
+            diagnostics={"code": "local-project-boundary-escape", "path": str(resolved),
+                         "workspace_root": str(canonical_workspace)},
+        ) from None
+    if len(Path(observed_path).parts) != 1:
+        raise WorkspaceResolutionError(
+            "registered local projects must be immediate children of their workspace",
+            diagnostics={"code": "local-project-boundary-invalid", "path": str(resolved),
+                         "workspace_root": str(canonical_workspace)},
+        )
+    tree = local_project_tree_facts(resolved)
+    if (expected_content_digest is not None
+            and tree["content_digest"] != expected_content_digest):
+        raise WorkspaceResolutionError(
+            "registered local project content changed since its recorded observation",
+            diagnostics={"code": "local-project-content-changed", "path": str(resolved),
+                         "expected_content_digest": expected_content_digest,
+                         "observed_content_digest": tree["content_digest"]},
+        )
+    return {
+        "repository": actual_repository,
+        "path": str(resolved),
+        "workspace_root": str(canonical_workspace),
+        "repository_root": str(resolved),
+        "version_control": "none",
+        "branch": None,
+        "head": None,
+        "manifest_identity": digest_hex({
+            "kind": LOCAL_PROJECT_REGISTRATION_KIND,
+            "repository": actual_repository,
+            "project_identity": registration["identity"],
+        }),
+        "project_identity": registration["identity"],
+        "checkout_identity": "local-checkout:" + digest_hex({
+            "repository": actual_repository,
+            "project_identity": registration["identity"],
+            "observed_path": observed_path,
+        }),
+        "git_common_directory_identity": "local-project:" + digest_hex({
+            "repository": actual_repository,
+            "project_identity": registration["identity"],
+        }),
+        "observed_path": observed_path,
+        **tree,
+    }
+
+
 def _porcelain(
     repo: Path,
     *,
@@ -411,8 +783,10 @@ def verify_registered_checkout(
     expected_repository_root: str | Path | None = None,
     expected_branch: str | None = None,
     expected_head: str | None = None,
+    expected_content_digest: str | None = None,
+    expected_project_identity: str | None = None,
     allow_repository_root_ancestor: bool = False,
-) -> dict[str, str]:
+) -> dict[str, Any]:
     """Verify one canonical, registered Git checkout inside an authorized workspace.
 
     Git's common directory and worktree registry are the source of checkout
@@ -448,6 +822,34 @@ def verify_registered_checkout(
         reject("Git checkout path traverses a symbolic link")
     if not resolved_checkout.is_dir():
         reject("Git checkout is not a directory")
+
+    git_marker = resolved_checkout / ".git"
+    if not git_marker.exists() and not git_marker.is_symlink():
+        try:
+            observed_local = verify_registered_local_project(
+                resolved_checkout,
+                repository=repository,
+                workspace_root=workspace_root,
+                expected_project_identity=expected_project_identity,
+                expected_content_digest=expected_content_digest,
+            )
+        except WorkspaceResolutionError as error:
+            reject(str(error), **error.diagnostics)
+        if expected_repository_root is not None:
+            try:
+                expected_root_raw = Path(expected_repository_root).expanduser()
+                expected_root = Path(os.path.abspath(expected_root_raw)).resolve(strict=True)
+            except OSError as error:
+                reject(f"expected local project root is unavailable: {error}")
+            if Path(expected_repository_root).is_symlink() or expected_root != resolved_checkout:
+                reject("local project identity does not match the selected project root")
+        if expected_branch not in (None, "") or expected_head not in (None, ""):
+            reject("non-Git project cannot satisfy a Git branch or revision expectation")
+        if allow_repository_root_ancestor and workspace_root is None:
+            # The local-project verifier still requires the caller's actual
+            # workspace boundary; an inferred Git ancestor is never used.
+            pass
+        return observed_local
 
     top_level = _git(resolved_checkout, "rev-parse", "--show-toplevel")
     common = _git(
@@ -623,6 +1025,7 @@ def verify_registered_checkout(
         "workspace_root": str(resolved_workspace),
         "repository_root": str(repository_root),
         "git_common_directory": str(common_directory),
+        "version_control": "git",
         "branch": observed_branch or "",
         "head": observed_head,
         "manifest_identity": digest_hex({
@@ -643,13 +1046,20 @@ class RepoState:
     manifest_revision: int | None
     branch: str | None
     head: str | None
-    dirty: bool
+    dirty: bool | None
     dirty_files: list[str] = field(default_factory=list)
     dirty_truncated: bool = False
     untracked_count: int = 0
     worktrees: list[dict[str, str]] = field(default_factory=list)
     worktree_of: str | None = None
     git_error: str | None = None
+    version_control: str = "git"
+    project_identity: str | None = None
+    content_digest: str | None = None
+    content_file_count: int | None = None
+    content_byte_count: int | None = None
+    content_entry_count: int | None = None
+    manifest_identity: str | None = None
 
     def record(self) -> dict[str, Any]:
         return {
@@ -666,6 +1076,13 @@ class RepoState:
             "untracked_count": self.untracked_count,
             "worktrees": self.worktrees,
             "git_error": self.git_error,
+            "version_control": self.version_control,
+            "project_identity": self.project_identity,
+            "content_digest": self.content_digest,
+            "content_file_count": self.content_file_count,
+            "content_byte_count": self.content_byte_count,
+            "content_entry_count": self.content_entry_count,
+            "manifest_identity": self.manifest_identity,
         }
 
 
@@ -677,13 +1094,46 @@ def inspect_repo(path: Path, *, deadline: float | None = None,
         key = str(Path(path).resolve())
     except OSError:
         return None
-    if not _refresh and key in _inspect_cache:
+    has_git_marker = (path / ".git").exists() or (path / ".git").is_symlink()
+    local_registration = (
+        None if has_git_marker else local_project_registration(path)
+    )
+    if not _refresh and local_registration is None and key in _inspect_cache:
         cached = _inspect_cache[key]
         return (replace(cached, worktrees=_worktree_inventory)
                 if cached is not None and _worktree_inventory is not None else cached)
-    if not (path / ".git").exists():
-        _inspect_cache[key] = None
-        return None
+    if not has_git_marker:
+        if local_registration is None:
+            _inspect_cache[key] = None
+            return None
+        tree = local_project_tree_facts(path)
+        state = RepoState(
+            name=path.name,
+            path=str(Path(path).resolve()),
+            manifest_repository=local_registration["repository"],
+            manifest_revision=None,
+            branch=None,
+            head=None,
+            dirty=None,
+            dirty_files=[],
+            dirty_truncated=False,
+            untracked_count=0,
+            worktrees=[],
+            git_error=None,
+            version_control="none",
+            project_identity=local_registration["identity"],
+            content_digest=tree["content_digest"],
+            content_file_count=tree["content_file_count"],
+            content_byte_count=tree["content_byte_count"],
+            content_entry_count=tree["content_entry_count"],
+            manifest_identity=digest_hex({
+                "kind": LOCAL_PROJECT_REGISTRATION_KIND,
+                "repository": local_registration["repository"],
+                "project_identity": local_registration["identity"],
+            }),
+        )
+        _inspect_cache[key] = state
+        return state
     manifest = _manifest(path)
     head_proc = _git(path, "rev-parse", "HEAD", deadline=deadline)
     head = head_proc.stdout.strip() if head_proc and head_proc.returncode == 0 else None
@@ -711,6 +1161,7 @@ def inspect_repo(path: Path, *, deadline: float | None = None,
         worktrees=(_worktree_inventory if _worktree_inventory is not None
                    else _worktrees(path, deadline=deadline)),
         git_error=git_error,
+        version_control="git",
     )
     # Transient git failures (timeouts) are never cached: a loaded moment
     # must not become a permanent "unavailable" verdict for the process.
@@ -733,6 +1184,27 @@ def repository_checkout_identity(
     root = Path(workspace_root).resolve()
     resolved = Path(checkout).resolve(strict=True)
     observed_path = resolved.relative_to(root).as_posix()
+    if not (resolved / ".git").exists() and not (resolved / ".git").is_symlink():
+        registration = local_project_registration(resolved)
+        if registration is None or registration["repository"] != repository:
+            raise WorkspaceResolutionError(
+                "local project identity does not match the selected repository",
+                diagnostics={"code": "local-project-identity-mismatch",
+                             "path": str(resolved), "repository": repository},
+            )
+        common_identity = "local-project:" + digest_hex({
+            "repository": repository,
+            "project_identity": registration["identity"],
+        })
+        return {
+            "checkout_identity": "local-checkout:" + digest_hex({
+                "repository": repository,
+                "project_identity": registration["identity"],
+                "observed_path": observed_path,
+            }),
+            "git_common_directory_identity": common_identity,
+            "observed_path": observed_path,
+        }
     common = _git(
         resolved, "rev-parse", "--path-format=absolute", "--git-common-dir"
     )
@@ -788,10 +1260,30 @@ def quick_repo_facts(path: Path, *, _refresh: bool = False) -> dict[str, Any] | 
         key = str(repo.resolve())
     except OSError:
         return None
-    if not _refresh and key in _quick_cache:
+    local_project = (
+        not (repo / ".git").exists() and not (repo / ".git").is_symlink()
+        and local_project_registration(repo) is not None
+    )
+    if not _refresh and not local_project and key in _quick_cache:
         return _quick_cache[key]
-    if not repo.is_dir() or not (repo / ".git").exists():
+    if not repo.is_dir():
         return None
+    if not (repo / ".git").exists() and not (repo / ".git").is_symlink():
+        registration = local_project_registration(repo)
+        if registration is None:
+            return None
+        try:
+            tree = local_project_tree_facts(repo)
+        except WorkspaceResolutionError:
+            return None
+        facts = {"version_control": "none",
+                 "project_identity": registration["identity"],
+                 "content_digest": tree["content_digest"],
+                 "content_file_count": tree["content_file_count"],
+                 "content_byte_count": tree["content_byte_count"],
+                 "dirty": None, "head": None, "branch": None}
+        _quick_cache[key] = facts
+        return facts
     identity = _git(repo, "rev-parse", "HEAD", "--abbrev-ref", "HEAD")
     if identity is None or identity.returncode != 0:
         return None
@@ -871,11 +1363,12 @@ def managed_worktree_names(repo: Path) -> list[str] | None:
 
 
 def top_level_checkout_names(base: Path) -> list[str] | None:
-    """Immediate child directories containing `.git` (no git calls)."""
+    """Immediate Git checkouts or explicitly registered local projects."""
     try:
         return sorted(path.name for path in Path(base).iterdir()
                       if path.is_dir() and not path.is_symlink()
-                      and (path / ".git").exists())
+                      and ((path / ".git").exists()
+                           or local_project_registration(path) is not None))
     except OSError:
         return None
 
@@ -936,7 +1429,9 @@ def repository_selection(definition: dict[str, Any] | None) -> list[str] | None:
 
 def _selected_directories(base: Path, repositories: list[str] | None) -> list[Path]:
     if repositories is None:
-        return [base] if (base / ".git").exists() else _candidate_directories(base)
+        return ([base] if ((base / ".git").exists()
+                           or local_project_registration(base) is not None)
+                else _candidate_directories(base))
     candidates = []
     for name in repositories:
         candidate = base / name
@@ -997,10 +1492,33 @@ def _selected_directories(base: Path, repositories: list[str] | None) -> list[Pa
                     candidate = base / name
         candidates.append(candidate)
     for candidate in candidates:
-        if candidate.is_symlink() or not candidate.is_dir() or not (candidate / ".git").exists():
-            raise WorkspaceResolutionError(f"selected checkout is missing, a symbolic link, or not a Git repository: {candidate}",
+        if (candidate.is_symlink() or not candidate.is_dir()
+                or not ((candidate / ".git").exists()
+                        or local_project_registration(candidate) is not None)):
+            raise WorkspaceResolutionError(f"selected checkout is missing, a symbolic link, or not a registered project: {candidate}",
                                            diagnostics={"code": "workspace-selected-checkout-unavailable", "path": str(candidate),
-                                                        "next": "restore the selected checkout or update workspace_scope.repositories"})
+                                                        "next": "restore the selected checkout or add an explicit non-Git Environment registration"})
+    local_identities: dict[str, Path] = {}
+    local_repositories: dict[str, Path] = {}
+    for candidate in candidates:
+        if (candidate / ".git").exists() or (candidate / ".git").is_symlink():
+            continue
+        registration = local_project_registration(candidate)
+        if registration is None:
+            continue
+        project_identity = registration["identity"]
+        repository = registration["repository"]
+        previous = local_identities.get(project_identity) or local_repositories.get(repository)
+        if previous is not None and previous != candidate:
+            raise WorkspaceResolutionError(
+                "selected local projects have conflicting registration identities",
+                diagnostics={"code": "workspace-local-project-identity-conflict",
+                             "project_identity": project_identity,
+                             "repository": repository,
+                             "paths": [str(previous), str(candidate)]},
+            )
+        local_identities[project_identity] = candidate
+        local_repositories[repository] = candidate
     return candidates
 
 

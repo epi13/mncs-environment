@@ -21,6 +21,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .identity import digest_hex
+from .workspace import local_project_registration
 
 SCHEMA = "mncs.environment.capability-binding/1"
 DEFAULT_OUTPUT_LIMIT_BYTES = 64 * 1024
@@ -139,6 +140,7 @@ def bind(
     timeout_seconds: int | None = None,
     working_directory: str | None = None,
     output_limit_bytes: int | None = None,
+    requires_git: bool = False,
 ) -> dict[str, Any]:
     """Construct a binding record (availability is observed separately)."""
     record = {
@@ -157,6 +159,9 @@ def bind(
         "timeout_seconds": timeout_seconds,
         "working_directory": working_directory,
         "effects": list(effects or ["read"]),
+        "requires_git": bool(requires_git),
+        "applicability": {"status": "unresolved",
+                          "reason": "provider checkout context has not been bound"},
         "shareable_artifacts": list(shareable_artifacts or []),
         "event_types": list(event_types if event_types is not None else ["unknown"]),
         "availability": {"status": "unknown", "reason": "not yet probed", "observed_at": None},
@@ -579,6 +584,17 @@ def descriptor_invocation(
 
 def probe_availability(binding: dict[str, Any]) -> dict[str, Any]:
     """Observe whether the bound address is currently invocable (no side effects)."""
+    applicability = binding.get("applicability")
+    if isinstance(applicability, dict) and applicability.get("status") == "inapplicable":
+        result = dict(binding)
+        result["availability"] = {
+            "status": "unavailable",
+            "reason": str(applicability.get("reason", "provider is inapplicable")),
+            "code": "provider-inapplicable",
+            "verification": "source-control-applicability",
+            "observed_at": utcnow(),
+        }
+        return result
     address = binding.get("address")
     awaitable = dict(binding)
     target = (
@@ -734,8 +750,12 @@ def discover_capabilities(
     bindings: list[dict[str, Any]] = []
     if repository_roots is None:
         try:
-            repos = ([root] if (root / ".git").exists() else
-                     sorted(path for path in root.iterdir() if path.is_dir() and not path.is_symlink()))
+            repos = ([root] if ((root / ".git").exists()
+                               or local_project_registration(root) is not None) else
+                     sorted(path for path in root.iterdir()
+                            if path.is_dir() and not path.is_symlink()
+                            and ((path / ".git").exists()
+                                 or local_project_registration(path) is not None)))
         except OSError:
             return bindings
     else:
@@ -793,7 +813,8 @@ def discover_capabilities(
         name: {key: facts.get(key) for key in (
             "repository", "observed_path", "branch", "head", "clean",
             "checkout_identity", "git_common_directory_identity", "source_ref",
-            "read_only", "declared_by")}
+            "read_only", "declared_by", "version_control", "project_identity",
+            "content_digest")}
         for name, facts in (runtime_toolchain_facts or {}).items()
     }
     dependency_groups = {}
@@ -809,10 +830,38 @@ def discover_capabilities(
             repo.name,
         )
         facts = (checkout_facts or {}).get(repository)
+        if facts is None:
+            local = local_project_registration(repo)
+            facts = ({"version_control": "none", "project_identity": local["identity"]}
+                     if local is not None else {"version_control": "git"})
+        provider_context = {"version_control": facts.get("version_control", "git")}
+        for key in ("project_identity", "content_digest", "checkout_identity",
+                    "git_common_directory_identity"):
+            if isinstance(facts.get(key), str):
+                provider_context[key] = facts[key]
+        for binding in discovered:
+            binding["provider_context"] = dict(provider_context)
+            if binding.get("requires_git") is True and provider_context["version_control"] != "git":
+                binding["applicability"] = {
+                    "status": "inapplicable",
+                    "reason": "provider declaration requires Git, but the selected project has no Git checkout",
+                    "required_source_control": "git",
+                    "observed_source_control": provider_context["version_control"],
+                }
+            else:
+                binding["applicability"] = {
+                    "status": "applicable",
+                    "reason": "provider declaration supports the selected project context",
+                    "required_source_control": "git" if binding.get("requires_git") else None,
+                    "observed_source_control": provider_context["version_control"],
+                }
         if facts is not None:
             checkout_provenance = {
                 key: facts.get(key)
-                for key in ("path", "branch", "head", "clean", "source_ref", "authoritative_head")
+                for key in ("path", "branch", "head", "clean", "source_ref",
+                            "authoritative_head", "version_control", "project_identity",
+                            "content_digest", "checkout_identity",
+                            "git_common_directory_identity")
             }
             for binding in discovered:
                 binding.setdefault("provenance", {})["checkout"] = checkout_provenance
@@ -952,6 +1001,7 @@ def _coalesce_addressed_binding_declarations(
     semantic_fields = (
         "provider", "capability", "contract_revision", "provider_root",
         "effects", "event_types", "shareable_artifacts", "output_limit_bytes",
+        "requires_git",
     )
     result = list(ungrouped)
     for group in groups.values():
@@ -1236,6 +1286,9 @@ def _from_semantic_contracts(
                 or any(effect not in {"read", "verify", "write", "execute", "publish"}
                        for effect in effects)):
             continue
+        requires_git = entry.get("requires_git", False)
+        if type(requires_git) is not bool:
+            continue
         shareable_artifacts = entry.get("shareable_artifacts", [])
         if (not isinstance(shareable_artifacts, list)
                 or any(not isinstance(name, str)
@@ -1284,6 +1337,7 @@ def _from_semantic_contracts(
             fixed_argv=declared["fixed_argv"],
             fixed_env=declared["fixed_env"],
             effects=[str(effect) for effect in effects],
+            requires_git=requires_git,
             event_types=["unknown"],
             timeout_seconds=declared["timeout_seconds"],
             output_limit_bytes=output_limit_bytes,
@@ -1345,6 +1399,9 @@ def _from_manifest(
                 or any(effect not in {"read", "verify", "write", "execute", "publish"}
                        for effect in effects)):
             continue
+        requires_git = entry.get("requires_git", False)
+        if type(requires_git) is not bool:
+            continue
         shareable_artifacts = entry.get("shareable_artifacts", [])
         if (not isinstance(shareable_artifacts, list)
                 or any(not isinstance(name, str)
@@ -1370,6 +1427,7 @@ def _from_manifest(
             fixed_argv=declared["fixed_argv"],
             fixed_env=declared["fixed_env"],
             effects=list(effects),
+            requires_git=requires_git,
             shareable_artifacts=list(shareable_artifacts),
             event_types=["unknown"],
             timeout_seconds=declared["timeout_seconds"],

@@ -11,20 +11,46 @@ this does not mean that every resident MNCS service is running.
 From another project, call the same executable by its path. Selection precedence:
 
 1. Explicit `--definition` and optional `--workspace`.
-2. Closest `.mncs/environment.json`, walking ancestors up to the Git root.
-3. A read-only orientation definition for the nearest Git checkout, explicit
-   workspace, or current directory. No sibling scan or mutation grant is inferred.
+2. Closest `.mncs/environment.json`, walking ancestors up to the selected
+   Git checkout or explicitly registered local-project boundary.
+3. A read-only orientation definition for the nearest Git checkout, explicitly
+   registered local project, explicit workspace, or current directory. No
+   sibling scan or mutation grant is inferred.
 
 With `--workspace`, definition discovery starts at that root and never inherits
 an unrelated current project's configuration. Definition-relative
 `workspace_root` resolves against the definition's directory. Campaign
 definitions still require explicit workspace selection.
 
-A project may declare `"working_checkout": "current"` to bind the checkout
-containing its `.mncs/environment.json`, including a linked worktree. Entry
-derives the workspace root from Git's common directory and persists the exact
-checkout, so a local Compiler definition works the same from its main checkout
-and a session-specific worktree.
+A project may declare `"working_checkout": "current"` to bind the project
+containing its `.mncs/environment.json` or explicitly selected definition,
+including a linked worktree or a registered local project without Git. Git
+checkouts retain their common-directory identity. A local project must be
+immediately inside its authorized workspace and have an explicit registration
+in `.mncs/project.json`; Environment assigns no synthetic branch or commit.
+
+For a non-Git project, the registration has this shape:
+
+```json
+{
+  "repository": "mncs-alpine",
+  "environment_registration": {
+    "kind": "non-git-project",
+    "identity": "mncs.local-project:mncs-alpine"
+  }
+}
+```
+
+The registration identity is stable across content changes. Environment
+computes a bounded tree digest for observed content and detects symlink escapes,
+special files, concurrent tree changes, nested project boundaries, and
+conflicting selected project identities. A local project has a `project`
+claim scope bound to its exact path and registration; a content refresh keeps
+the project identity and refreshes the claim's observed digest. Git-only
+capabilities are marked inapplicable when their declaration requires Git.
+Merge, publish, delete, and retirement remain unavailable for non-Git work.
+Provider source changes detected during a local read invocation produce a
+`stale-provider-source` result and trigger Environment revalidation.
 
 `--state-dir` chooses persistence, defaulting to
 `~/.local/share/mncs-environment`. Store is canonical; `--persistence file`
@@ -236,10 +262,11 @@ family directory without scanning unrelated work:
 }
 ```
 
-Names select unique immediate Git checkouts, at most 64; missing paths,
-symbolic links, and traversal are rejected. This list declares the requested
-scope. Repository manifests, Git, and provider contracts remain authoritative
-for identity, revisions, tools, and state. Selection persists into resume,
+Names select unique immediate Git checkouts or explicitly registered local
+projects, at most 64; missing paths, symbolic links, and traversal are
+rejected. This list declares the requested scope. Project registration,
+optional Git metadata, and provider contracts remain authoritative for
+identity, revisions, tools, and state. Selection persists into resume,
 health, and reconciliation; bindings and toolchains use those exact roots.
 Store routing is persisted for fresh-process continuation.
 

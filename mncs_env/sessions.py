@@ -95,6 +95,7 @@ _CONTEXT_RESPONSE_UNAVAILABLE_REASONS = frozenset({
 _CONTEXT_RESPONSE_PARTIAL_REASONS = frozenset({
     "capability-summary-unavailable", "capability-summary-invalid",
 })
+CHECKOUT_SCOPE_KINDS = frozenset({"worktree", "project"})
 MAX_CONTEXT_UNAVAILABLE_BINDINGS = 8
 MAX_CONTEXT_UNKNOWN_REASON_CODES = 8
 
@@ -508,34 +509,49 @@ def _repo_facts(workspace_view: dict[str, Any]) -> dict[str, dict[str, Any]]:
     facts = {}
     for repo in workspace_view.get("repositories", []):
         signals = workspace_module.foreign_work_signals(repo)
+        dirty = repo.get("dirty")
         facts[repo["name"]] = {
             "repository": (
                 repo.get("manifest_repository")
                 or repo.get("worktree_of")
                 or repo["name"]
             ),
-            "clean": not repo.get("dirty", False),
-            "main_branch": repo.get("branch") in ("main", "master", None),
-            "dirty": bool(repo.get("dirty", False)),
+            "clean": None if dirty is None else not dirty,
+            "main_branch": (None if repo.get("version_control") == "none"
+                            else repo.get("branch") in ("main", "master", None)),
+            "dirty": dirty,
             "head": repo.get("head"),
             "branch": repo.get("branch"),
             "path": repo.get("path"),
             "foreign_signals": [signal["kind"] for signal in signals],
+            "version_control": repo.get("version_control", "git"),
+            "project_identity": repo.get("project_identity"),
+            "content_digest": repo.get("content_digest"),
+            "content_file_count": repo.get("content_file_count"),
+            "content_byte_count": repo.get("content_byte_count"),
+            "content_entry_count": repo.get("content_entry_count"),
         }
     for selected in workspace_view.get("selected_checkouts", {}).values():
         repository = str(selected.get("repository", ""))
         if not repository:
             continue
-        clean = bool(selected.get("clean", False))
+        clean = selected.get("clean")
         facts[repository] = {
             "repository": repository,
             "clean": clean,
-            "main_branch": selected.get("branch") in ("main", "master", None),
-            "dirty": not clean,
+            "main_branch": (None if selected.get("version_control") == "none"
+                            else selected.get("branch") in ("main", "master", None)),
+            "dirty": None if clean is None else not clean,
             "head": selected.get("head"),
             "branch": selected.get("branch"),
             "path": selected.get("path"),
-            "foreign_signals": [] if clean else ["dirty-tree"],
+            "foreign_signals": [] if clean is True else (["dirty-tree"] if clean is False else []),
+            **{
+                key: selected.get(key)
+                for key in ("version_control", "project_identity", "content_digest",
+                            "content_file_count", "content_byte_count", "content_entry_count")
+                if selected.get(key) is not None
+            },
         }
     return facts
 
@@ -1277,10 +1293,15 @@ def continuation_observations(
                 "path_count": len(paths),
                 "paths_truncated": len(paths) > CONTINUATION_MAX_CLAIM_PATHS,
             })
-        elif kind == "worktree":
+        elif kind in CHECKOUT_SCOPE_KINDS:
             # The Store claim identity is the durable reference. Its checkout
             # path is a namespace-local observation and must not leak here.
             projected_scope["checkout_bound"] = bool(scope.get("checkout"))
+            if kind == "project":
+                for key in ("project_identity", "content_digest", "version_control"):
+                    value = scope.get(key)
+                    if isinstance(value, str):
+                        projected_scope[key] = value
         workspace_related = repository in repository_order
         version = record.get("version", 0)
         try:
@@ -1384,11 +1405,14 @@ def _workspace_change_facts(
         if repo is None:
             return {
                 "branch": fallback.get("branch"),
-                "clean": False,
+                "clean": fallback.get("clean", False),
                 "missing": True,
                 "dirty_path_count": None,
                 "dirty_paths_digest": None,
                 "dirty_truncated": False,
+                **({key: fallback.get(key) for key in (
+                    "version_control", "project_identity", "content_digest",
+                ) if fallback.get(key) is not None}),
             }
         dirty_paths = repo.get("dirty_files", [])
         if not isinstance(dirty_paths, list):
@@ -1396,11 +1420,15 @@ def _workspace_change_facts(
         truncated = bool(repo.get("dirty_truncated", False))
         return {
             "branch": repo.get("branch"),
-            "clean": not bool(repo.get("dirty", False)),
+            "clean": (None if repo.get("dirty") is None
+                      else not bool(repo.get("dirty"))),
             "missing": False,
             "dirty_path_count": len(dirty_paths),
             "dirty_paths_digest": digest_hex({"paths": dirty_paths, "truncated": truncated}),
             "dirty_truncated": truncated,
+            **{key: repo.get(key) for key in (
+                "version_control", "project_identity", "content_digest",
+            ) if repo.get(key) is not None},
         }
 
     if selected_checkouts:
@@ -1416,6 +1444,10 @@ def _workspace_change_facts(
             )
             state = facts_for(repo, selected)
             state["head"] = repo.get("head") if repo is not None else selected.get("head")
+            if repo is None:
+                for key in ("version_control", "project_identity", "content_digest"):
+                    if selected.get(key) is not None:
+                        state[key] = selected[key]
             result[name] = state
         return result
 
@@ -1757,6 +1789,12 @@ def _verified_scope_checkout(
             expected_repository_root=None,
             expected_branch=expected_branch,
             allow_repository_root_ancestor=True,
+            expected_content_digest=(
+                selected.get("content_digest") if selected is not None else None
+            ),
+            expected_project_identity=(
+                selected.get("project_identity") if selected is not None else None
+            ),
         )
     if repository_root_is_workspace:
         try:
@@ -1852,27 +1890,41 @@ def _verified_declared_provider_checkout(
             cursor = cursor / component
             if cursor.is_symlink():
                 raise ValueError("declared provider checkout traverses a symbolic link")
-        common = workspace_module._git(
-            candidate, "rev-parse", "--path-format=absolute", "--git-common-dir",
-        )
-        if common is None or common.returncode != 0:
-            raise ValueError(
-                "declared provider checkout has no verifiable Git common directory"
+        if not (candidate / ".git").exists() and not (candidate / ".git").is_symlink():
+            selected_checkouts = snapshot.get("selected_checkouts")
+            selected = (selected_checkouts.get(repository)
+                        if isinstance(selected_checkouts, dict) else None)
+            observed = workspace_module.verify_registered_local_project(
+                candidate,
+                repository=repository,
+                workspace_root=session_workspace,
+                expected_project_identity=(selected.get("project_identity")
+                                           if isinstance(selected, dict) else None),
+                expected_content_digest=(selected.get("content_digest")
+                                         if isinstance(selected, dict) else None),
             )
-        try:
-            common_directory = Path(os.path.abspath(common.stdout.strip())).resolve(
-                strict=True
+        else:
+            common = workspace_module._git(
+                candidate, "rev-parse", "--path-format=absolute", "--git-common-dir",
             )
-        except OSError as error:
-            raise ValueError("declared provider Git common directory is unavailable") from error
-        repository_root = common_directory.parent
-        observed = workspace_module.verify_registered_checkout(
-            candidate,
-            repository=repository,
-            workspace_root=repository_root.parent,
-            expected_repository_root=repository_root,
-            expected_branch=expected_branch,
-        )
+            if common is None or common.returncode != 0:
+                raise ValueError(
+                    "declared provider checkout has no verifiable Git common directory"
+                )
+            try:
+                common_directory = Path(os.path.abspath(common.stdout.strip())).resolve(
+                    strict=True
+                )
+            except OSError as error:
+                raise ValueError("declared provider Git common directory is unavailable") from error
+            repository_root = common_directory.parent
+            observed = workspace_module.verify_registered_checkout(
+                candidate,
+                repository=repository,
+                workspace_root=repository_root.parent,
+                expected_repository_root=repository_root,
+                expected_branch=expected_branch,
+            )
     else:
         campaign = snapshot.get("campaign")
         campaign_id = campaign.get("identity") if isinstance(campaign, dict) else None
@@ -1965,7 +2017,8 @@ def _verified_declared_provider_checkout(
             continue
         for field in (
             "path", "repository_root", "git_common_directory_identity",
-            "checkout_identity", "branch", "head",
+            "checkout_identity", "branch", "head", "version_control",
+            "project_identity", "content_digest",
         ):
             expected = recorded.get(field)
             if isinstance(expected, str) and observed.get(field) != expected:
@@ -2669,9 +2722,29 @@ def resolve_environment(
             record = matches[0]
             path = Path(record["path"])
             selected_roots[name] = path
-            selected_facts[name] = {"repository": name, "path": str(path), "head": record.get("head"),
-                                    "branch": record.get("branch"), "clean": not record.get("dirty"),
-                                    "source_ref": "explicit-workspace-selection", "authoritative_head": record.get("head")}
+            selected_facts[name] = {
+                "repository": name,
+                "path": str(path),
+                "head": record.get("head"),
+                "branch": record.get("branch"),
+                "clean": (None if record.get("dirty") is None
+                          else not record.get("dirty")),
+                "source_ref": "explicit-workspace-selection",
+                "authoritative_head": record.get("head"),
+                "version_control": record.get("version_control", "git"),
+                "project_identity": record.get("project_identity"),
+                "content_digest": record.get("content_digest"),
+                "content_file_count": record.get("content_file_count"),
+                "content_byte_count": record.get("content_byte_count"),
+                "content_entry_count": record.get("content_entry_count"),
+                "manifest_identity": record.get("manifest_identity"),
+            }
+            if record.get("version_control") == "none":
+                selected_facts[name].update(
+                    workspace_module.repository_checkout_identity(
+                        resolved_root, name, path,
+                    )
+                )
     if working_checkout is not None:
         repository = str(working_checkout.get("repository", ""))
         if (repository not in (repository_selection or [])
@@ -2702,38 +2775,64 @@ def resolve_environment(
                              "repository": repository,
                              "workspace_root": str(resolved_root)},
             )
-        verified_checkout = workspace_module.verify_registered_checkout(
-            str(working_checkout.get("path", "")),
-            repository=repository,
-            workspace_root=resolved_root,
-            expected_repository_root=repository_root,
-            expected_branch=working_checkout.get("branch"),
-            expected_head=working_checkout.get("head"),
-        )
-        checkout = Path(verified_checkout["path"])
-        observed = workspace_module.inspect_repo(checkout, _refresh=True)
-        if (observed is None or observed.git_error or not observed.head
-                or observed.manifest_repository != repository):
-            raise workspace_module.WorkspaceResolutionError(
-                "current checkout does not match its MNCS repository identity",
-                diagnostics={"code": "working-checkout-unavailable",
-                             "repository": repository, "path": str(checkout)},
+        if working_checkout.get("version_control") == "none":
+            verified_checkout = workspace_module.verify_registered_local_project(
+                str(working_checkout.get("path", "")),
+                repository=repository,
+                workspace_root=resolved_root,
+                expected_project_identity=working_checkout.get("project_identity"),
+                expected_content_digest=working_checkout.get("content_digest"),
             )
+            checkout = Path(verified_checkout["path"])
+            observed = workspace_module.inspect_repo(checkout, _refresh=True)
+            if (observed is None or observed.version_control != "none"
+                    or observed.manifest_repository != repository
+                    or observed.content_digest != verified_checkout.get("content_digest")):
+                raise workspace_module.WorkspaceResolutionError(
+                    "current local project does not match its registered content identity",
+                    diagnostics={"code": "working-checkout-unavailable",
+                                 "repository": repository, "path": str(checkout)},
+                )
+        else:
+            verified_checkout = workspace_module.verify_registered_checkout(
+                str(working_checkout.get("path", "")),
+                repository=repository,
+                workspace_root=resolved_root,
+                expected_repository_root=repository_root,
+                expected_branch=working_checkout.get("branch"),
+                expected_head=working_checkout.get("head"),
+            )
+            checkout = Path(verified_checkout["path"])
+            observed = workspace_module.inspect_repo(checkout, _refresh=True)
+            if (observed is None or observed.git_error or not observed.head
+                    or observed.manifest_repository != repository):
+                raise workspace_module.WorkspaceResolutionError(
+                    "current checkout does not match its MNCS repository identity",
+                    diagnostics={"code": "working-checkout-unavailable",
+                                 "repository": repository, "path": str(checkout)},
+                )
         selected_roots[repository] = checkout
         selected_facts[repository] = {
             "repository": repository,
             "path": str(checkout),
-            "branch": verified_checkout["branch"] or None,
+            "branch": verified_checkout.get("branch") or None,
             "head": verified_checkout["head"],
-            "clean": not bool(observed.dirty),
+            "clean": (None if observed.dirty is None else not bool(observed.dirty)),
             "source_ref": "current-working-checkout",
             "authoritative_head": verified_checkout["head"],
+            "version_control": verified_checkout.get("version_control", "git"),
+            "project_identity": verified_checkout.get("project_identity"),
+            "content_digest": verified_checkout.get("content_digest"),
+            "content_file_count": verified_checkout.get("content_file_count"),
+            "content_byte_count": verified_checkout.get("content_byte_count"),
+            "content_entry_count": verified_checkout.get("content_entry_count"),
+            "manifest_identity": verified_checkout.get("manifest_identity"),
             **{
                 key: verified_checkout[key]
                 for key in (
                     "checkout_identity", "git_common_directory_identity",
                     "observed_path",
-                )
+                ) if isinstance(verified_checkout.get(key), str)
             },
         }
     runtime_toolchain_roots: dict[str, Path] = {}
@@ -2922,6 +3021,15 @@ def resolve_environment(
                 selected_roots.items() if selected_roots
                 else ((item["name"], item) for item in workspace_view.get("repositories", []))
             )
+        },
+        "repository_inputs": {
+            name: {
+                key: facts.get(key)
+                for key in ("version_control", "project_identity", "content_digest",
+                            "manifest_identity")
+                if facts.get(key) is not None
+            }
+            for name, facts in sorted(selected_facts.items())
         },
         "runtime_toolchain_checkouts": [
             {
@@ -5550,7 +5658,7 @@ class Session:
     def _canonical_scope(
         self, repository: str, scope: dict[str, Any] | None
     ) -> dict[str, Any] | None:
-        if not scope or scope.get("kind") != "worktree":
+        if not scope or scope.get("kind") not in CHECKOUT_SCOPE_KINDS:
             return scope
         checkout = scope.get("checkout")
         if not isinstance(checkout, str) or not checkout:
@@ -5644,7 +5752,7 @@ class Session:
                 normalized_scope.get("checkout")
                 if ((integration_action or proposal_preflight)
                     and isinstance(normalized_scope, dict)
-                    and normalized_scope.get("kind") == "worktree")
+                    and normalized_scope.get("kind") in CHECKOUT_SCOPE_KINDS)
                 else None
             )
             needs_explicit_worktree_scope = (
@@ -5772,7 +5880,7 @@ class Session:
                     )
                 except workspace_module.WorkspaceResolutionError as error:
                     scope_description = (
-                        "explicit worktree scope checkout"
+                        "explicit checkout scope"
                         if needs_scoped_checkout_observation
                         else "absolute target checkout"
                     )
@@ -5782,7 +5890,8 @@ class Session:
                 inspected = workspace_module.inspect_repo(
                     Path(checkout_identity["path"]), _refresh=True,
                 )
-                if inspected is None or inspected.git_error:
+                if inspected is None or (inspected.git_error
+                                         and inspected.version_control == "git"):
                     observation_description = (
                         "explicit worktree scope checkout"
                         if needs_scoped_checkout_observation
@@ -5809,7 +5918,8 @@ class Session:
                     )
                 for key in (
                     "checkout_identity", "git_common_directory_identity",
-                    "manifest_identity",
+                    "manifest_identity", "version_control", "project_identity",
+                    "content_digest",
                 ):
                     if isinstance(checkout_identity.get(key), str):
                         fresh_facts[repository][key] = checkout_identity[key]
@@ -5874,7 +5984,8 @@ class Session:
                         and (needs_selected_scope
                              or needs_selected_proposal_scope)):
                     normalized_scope = self._canonical_scope(repository, {
-                        "kind": "worktree",
+                        "kind": ("project" if checkout_identity.get("version_control") == "none"
+                                 else "worktree"),
                         "checkout": checkout_identity["path"],
                         "branch": checkout_identity.get("branch"),
                         **{
@@ -5882,8 +5993,10 @@ class Session:
                             for key in (
                                 "git_common_directory_identity",
                                 "checkout_identity", "manifest_identity",
+                                "version_control", "project_identity", "content_digest",
                             )
                             if isinstance(checkout_identity.get(key), str)
+                            and checkout_identity.get(key)
                         },
                     })
                 elif (
@@ -5892,12 +6005,12 @@ class Session:
                         (
                             os.path.isabs(target)
                             and target_checkout is not None
-                            and normalized_scope.get("kind") == "worktree"
+                            and normalized_scope.get("kind") in CHECKOUT_SCOPE_KINDS
                             and os.path.normpath(
                                 str(normalized_scope.get("checkout", ""))
                             ) != os.path.normpath(checkout_identity["path"])
                         )
-                        or normalized_scope.get("kind") not in {"repository", "worktree"}
+                        or normalized_scope.get("kind") not in {"repository", *CHECKOUT_SCOPE_KINDS}
                     )
                 ):
                     verdict = {
@@ -5925,15 +6038,22 @@ class Session:
                     selected_path = root / selected_path
                 selected_path = selected_path.resolve()
                 inspected = workspace_module.inspect_repo(selected_path, _refresh=True)
-                if inspected is None or inspected.git_error:
+                if inspected is None or (inspected.git_error
+                                         and inspected.version_control == "git"):
                     raise LifecycleError("selected checkout observation unavailable at mutation boundary")
                 record = inspected.record()
                 record["name"] = repository
                 if needs_selected_scope:
                     normalized_scope = self._canonical_scope(repository, {
-                        "kind": "worktree",
+                        "kind": ("project" if record.get("version_control") == "none"
+                                 else "worktree"),
                         "checkout": record["path"],
                         "branch": record.get("branch"),
+                        **{key: record[key] for key in (
+                            "project_identity", "content_digest", "version_control",
+                            "checkout_identity", "git_common_directory_identity",
+                            "manifest_identity",
+                        ) if isinstance(record.get(key), str) and record.get(key)},
                     })
                 fresh_facts = _repo_facts({"repositories": [record]})
                 fresh_facts[repository]["repository"] = repository
@@ -6417,7 +6537,16 @@ class Session:
                 raise AuthorityDenied(
                     f"capability {capability!r} effect target checkout does not match "
                     f"the session-observed checkout for {repository!r}")
-        scope: dict[str, Any] = {"kind": "worktree", "checkout": str(resolved)}
+        selected = self.snapshot.get("selected_checkouts", {}).get(repository, {})
+        scope_kind = "project" if isinstance(selected, dict) and selected.get(
+            "version_control"
+        ) == "none" else "worktree"
+        scope: dict[str, Any] = {"kind": scope_kind, "checkout": str(resolved)}
+        if scope_kind == "project":
+            scope.update({key: selected[key] for key in (
+                "project_identity", "content_digest", "version_control",
+                "checkout_identity", "git_common_directory_identity", "manifest_identity",
+            ) if isinstance(selected.get(key), str) and selected.get(key)})
         if "branch" in target:
             requested_branch = target.get("branch")
             if (not isinstance(requested_branch, str) or not requested_branch
@@ -6528,7 +6657,14 @@ class Session:
             if raw_selected.resolve() == selected_path:
                 provider, selected_checkout = str(repository), record
                 break
-        scope = {"kind": "worktree", "checkout": str(selected_path)}
+        selected_context = selected_checkout or {}
+        scope_kind = "project" if selected_context.get("version_control") == "none" else "worktree"
+        scope = {"kind": scope_kind, "checkout": str(selected_path)}
+        if scope_kind == "project":
+            scope.update({key: selected_context[key] for key in (
+                "project_identity", "content_digest", "version_control",
+                "checkout_identity", "git_common_directory_identity", "manifest_identity",
+            ) if isinstance(selected_context.get(key), str) and selected_context.get(key)})
         branch = checkout.get("branch") or (
             selected_checkout.get("branch") if selected_checkout else None)
         try:
@@ -6810,6 +6946,7 @@ class Session:
         operation_recovery_event: dict[str, Any] | None = None
         initial_preflight_state: dict[str, Any] | None = None
         initial_preflight_event: dict[str, Any] | None = None
+        provider_source_identity: dict[str, str] | None = None
         if required != "read":
             if effect_target is not None:
                 effect_repository, effect_scope = self._admit_effect_target(
@@ -6833,7 +6970,7 @@ class Session:
                     if selected_path == effect_scope.get("checkout")
                     else effect_scope
                 )
-                if effect_scope.get("kind") == "worktree":
+                if effect_scope.get("kind") in CHECKOUT_SCOPE_KINDS:
                     operation_checkout_path = effect_scope["checkout"]
                 effect_verdict = self.check(
                     action=required, target=effect_repository,
@@ -6845,7 +6982,7 @@ class Session:
                     checked_effect_repository = provider
                     admitted_effect_target = {"repository": provider}
                 if (isinstance(effect_scope, dict)
-                        and effect_scope.get("kind") == "worktree"):
+                        and effect_scope.get("kind") in CHECKOUT_SCOPE_KINDS):
                     operation_checkout_path = effect_scope["checkout"]
                 effect_check_scope = (
                     None if selected_target else effect_scope
@@ -6978,11 +7115,12 @@ class Session:
                     if isinstance(preflight_state, dict):
                         initial_preflight_state = dict(preflight_state)
                     if isinstance(preflight_scope, dict):
-                        if preflight_scope.get("kind") in {"repository", "worktree"}:
+                        if preflight_scope.get("kind") in {"repository", *CHECKOUT_SCOPE_KINDS}:
                             admitted_effect_target["scope_kind"] = preflight_scope["kind"]
                         for key in (
                             "branch", "checkout_identity",
                             "git_common_directory_identity", "manifest_identity",
+                            "project_identity", "content_digest", "version_control",
                         ):
                             value = preflight_scope.get(key)
                             if isinstance(value, str) and value:
@@ -7003,6 +7141,20 @@ class Session:
                         admitted_effect_target["preflight_event"] = (
                             initial_preflight_event
                         )
+        else:
+            # Read-only calls still execute provider code. Revalidate its
+            # selected checkout and, for local projects, the live content
+            # digest before invoking that code; read effects skip write
+            # claim admission, not source provenance checks.
+            provider, provider_scope, _ = self._provider_effect_scope(binding)
+            if (isinstance(provider_scope, dict)
+                    and provider_scope.get("kind") == "project"):
+                provider_source_identity = {
+                    "repository": provider,
+                    "path": str(provider_scope["checkout"]),
+                    "project_identity": str(provider_scope["project_identity"]),
+                    "content_digest": str(provider_scope["content_digest"]),
+                }
         prepared_inputs = self._read_provider_input_artifacts(input_artifacts)
         binding_identity = {
             key: binding[key]
@@ -7192,6 +7344,39 @@ class Session:
                     result = capabilities_module.invoke(
                         binding, argv, cwd=cwd, timeout_seconds=timeout_seconds,
                         output_limit_bytes=output_limit_bytes, env=invocation_env)
+                    if provider_source_identity is not None:
+                        try:
+                            observed_source = workspace_module.verify_registered_local_project(
+                                provider_source_identity["path"],
+                                repository=provider_source_identity["repository"],
+                                workspace_root=self.snapshot.get("workspace", {}).get("root"),
+                                expected_project_identity=(
+                                    provider_source_identity["project_identity"]
+                                ),
+                            )
+                        except (OSError, ValueError,
+                                workspace_module.WorkspaceResolutionError):
+                            observed_source = None
+                        observed_digest = (
+                            observed_source.get("content_digest")
+                            if isinstance(observed_source, dict) else None
+                        )
+                        if observed_digest != provider_source_identity["content_digest"]:
+                            provider_source_change = {
+                                "repository": provider_source_identity["repository"],
+                                "project_identity": provider_source_identity[
+                                    "project_identity"
+                                ],
+                                "content_digest_before": provider_source_identity[
+                                    "content_digest"
+                                ],
+                                "content_digest_after": observed_digest,
+                                "status": "changed-during-invocation" if observed_source
+                                else "unavailable-during-invocation",
+                            }
+                            result["provider_status"] = result.get("status")
+                            result["status"] = "stale-provider-source"
+                            result["provider_source_change"] = provider_source_change
                 artifact_fields = artifact_workspace.publish()
                 if operation_lease_context is not None:
                     lease_context = operation_lease_context
@@ -7204,6 +7389,25 @@ class Session:
         # publish domain state. Rebase the invocation result over that newer
         # snapshot instead of reusing our pre-execution CAS.
         self._reload_snapshot()
+        source_change = result.get("provider_source_change")
+        if isinstance(source_change, dict):
+            self._emit(
+                "capability.changed", "environment",
+                {"capability": capability, **source_change,
+                 "change_basis": "provider-source-changed-during-invocation",
+                 "operation_executed": True},
+            )
+            self._save()
+            try:
+                self.revalidate(
+                    workspace_root=(self.snapshot.get("workspace") or {}).get("root"),
+                )
+            except (LifecycleError, ValueError,
+                    workspace_module.WorkspaceResolutionError):
+                # The result remains explicitly stale. The event preserves
+                # the observed digest transition even when the workspace can
+                # no longer be refreshed safely.
+                pass
         result.update({
             key: artifact_fields[key]
             for key in ("artifact_store_ref", "artifact_file_count", "artifact_byte_count")
@@ -7466,7 +7670,7 @@ class Session:
                 # unrelated default checkout block the authorized claim.
                 return
         if not isinstance(selected, dict):
-            if (isinstance(scope, dict) and scope.get("kind") == "worktree"
+            if (isinstance(scope, dict) and scope.get("kind") in CHECKOUT_SCOPE_KINDS
                     and isinstance(scope.get("checkout"), str)):
                 self._ensure_owned_claim_anchors_unambiguous(
                     repository,
@@ -7481,7 +7685,7 @@ class Session:
             # session-wide checkout projection first; the provider binding is
             # descriptive, and the exact Git identity is still revalidated
             # before the claim is published.
-            if (isinstance(scope, dict) and scope.get("kind") == "worktree"
+            if (isinstance(scope, dict) and scope.get("kind") in CHECKOUT_SCOPE_KINDS
                     and isinstance(scope.get("checkout"), str)):
                 try:
                     declared_checkout = Path(scope["checkout"])
@@ -7537,6 +7741,53 @@ class Session:
                     for grant in self.authority_scope_grants()
                 )):
             return
+        if selected.get("version_control") == "none":
+            raw_path = selected.get("path")
+            root_value = workspace_root or (self.snapshot.get("workspace") or {}).get("root")
+            if not isinstance(raw_path, str) or not raw_path or not isinstance(root_value, str):
+                return
+            root = Path(root_value)
+            candidate = Path(raw_path)
+            if not candidate.is_absolute():
+                candidate = root / candidate
+            try:
+                candidate = workspace_module.resolve_control_workspace_alias(candidate)
+                root = workspace_module.resolve_control_workspace_alias(root)
+                identity = workspace_module.verify_registered_local_project(
+                    candidate, repository=repository, workspace_root=root,
+                    expected_project_identity=selected.get("project_identity"),
+                )
+            except (OSError, ValueError, workspace_module.WorkspaceResolutionError):
+                return
+            if (identity.get("checkout_identity") != selected.get("checkout_identity")
+                    or identity.get("git_common_directory_identity")
+                    != selected.get("git_common_directory_identity")):
+                return
+            if identity.get("content_digest") == selected.get("content_digest"):
+                return
+            request_id = "req_claim_local_project_refresh_" + digest_hex({
+                "session_id": self.session_id,
+                "repository": repository,
+                "checkout_identity": identity.get("checkout_identity"),
+                "content_digest": identity.get("content_digest"),
+                "operation": operation,
+            }, length=24)
+            self.revalidate(
+                request_id=request_id,
+                request_operation=f"{operation}/revalidate-local-project",
+                workspace_root=str(root),
+            )
+            refreshed_checkouts = self.snapshot.get("selected_checkouts")
+            refreshed = (refreshed_checkouts.get(repository)
+                         if isinstance(refreshed_checkouts, dict) else None)
+            if (not isinstance(refreshed, dict)
+                    or refreshed.get("version_control") != "none"
+                    or refreshed.get("content_digest") != identity.get("content_digest")
+                    or refreshed.get("checkout_identity") != identity.get("checkout_identity")):
+                raise AuthorityDenied(
+                    f"{repository} local project changed during automatic Environment revalidation"
+                )
+            return
         if (not isinstance(selected.get("branch"), str)
                 or not isinstance(selected.get("head"), str)):
             # Without a complete prior observation, this may be first-time
@@ -7556,7 +7807,7 @@ class Session:
         except (OSError, ValueError, workspace_module.WorkspaceResolutionError):
             return
 
-        if scope is not None and scope.get("kind") not in {"worktree", "paths"}:
+        if scope is not None and scope.get("kind") not in {"worktree", "project", "paths"}:
             return
 
         # The selected checkout is also used as the repository-identity
@@ -8165,12 +8416,20 @@ class Session:
             # workspace, Git registry, common-directory, manifest, and branch
             # identity checks as any selected checkout.
             scope = {
-                "kind": "worktree",
+                "kind": ("project" if selected.get("version_control") == "none"
+                         else "worktree"),
                 "checkout": str(selected.get("path", "")),
                 "branch": selected.get("branch"),
+                **({
+                    key: selected[key]
+                    for key in ("project_identity", "content_digest", "version_control",
+                                "checkout_identity", "git_common_directory_identity",
+                                "manifest_identity")
+                    if isinstance(selected.get(key), str) and selected.get(key)
+                } if selected.get("version_control") == "none" else {}),
                 "exclusive": False,
             }
-        if (scope and scope.get("kind") == "worktree"
+        if (scope and scope.get("kind") in CHECKOUT_SCOPE_KINDS
                 and selected is not None and not explicit_scope):
             # The selected checkout has already passed entry/resume
             # verification. Preserve this default for callers that omit a
@@ -8186,15 +8445,28 @@ class Session:
                 "branch": selected.get("branch"),
                 "exclusive": False,
             }
+            if selected.get("version_control") == "none":
+                scope.update({key: selected[key] for key in (
+                    "project_identity", "content_digest", "version_control",
+                    "checkout_identity", "git_common_directory_identity",
+                    "manifest_identity",
+                ) if isinstance(selected.get(key), str) and selected.get(key)})
             if checkout_facts is None:
-                clean = bool(selected.get("clean", False))
                 checkout_facts = {
                     "head": selected.get("head"),
                     "branch": selected.get("branch"),
-                    "dirty": not clean,
-                    "foreign_signals": [] if clean else ["dirty-tree"],
+                    "dirty": (None if selected.get("clean") is None
+                              else not bool(selected.get("clean"))),
+                    "foreign_signals": (
+                        [] if selected.get("clean") is not False else ["dirty-tree"]
+                    ),
+                    **{key: selected[key] for key in (
+                        "version_control", "project_identity", "content_digest",
+                        "checkout_identity", "git_common_directory_identity",
+                        "manifest_identity",
+                    ) if isinstance(selected.get(key), str) and selected.get(key)},
                 }
-        elif scope and scope.get("kind") == "worktree":
+        elif scope and scope.get("kind") in CHECKOUT_SCOPE_KINDS:
             scope = self._canonical_scope(repository, scope)
             requested_path = str(scope.get("checkout", ""))
             requested_checkout = Path(requested_path)
@@ -8237,9 +8509,18 @@ class Session:
             inspected = workspace_module.inspect_repo(
                 resolved_checkout, _refresh=True
             )
-            if (inspected is None or inspected.git_error or not inspected.head
-                    or inspected.head != checkout_identity.get("head")
-                    or (inspected.branch or "") != checkout_identity.get("branch")):
+            local_project = checkout_identity.get("version_control") == "none"
+            if (inspected is None
+                    or (local_project and (
+                        inspected.version_control != "none"
+                        or inspected.project_identity != checkout_identity.get("project_identity")
+                        or inspected.content_digest != checkout_identity.get("content_digest")
+                    ))
+                    or (not local_project and (
+                        inspected.git_error or not inspected.head
+                        or inspected.head != checkout_identity.get("head")
+                        or (inspected.branch or "") != checkout_identity.get("branch")
+                    ))):
                 raise ValueError(
                     f"claim checkout identity changed while resolving {repository}"
                 )
@@ -8249,9 +8530,12 @@ class Session:
                 "branch": inspected.branch,
                 "exclusive": False,
             }
+            if local_project:
+                scope["kind"] = "project"
             for identity_key in (
                 "git_common_directory_identity", "checkout_identity",
-                "manifest_identity",
+                "manifest_identity", "project_identity", "content_digest",
+                "version_control",
             ):
                 identity_value = checkout_identity.get(identity_key)
                 if isinstance(identity_value, str) and identity_value:
@@ -8260,13 +8544,16 @@ class Session:
                 checkout_facts = {
                     "head": inspected.head,
                     "branch": inspected.branch,
-                    "dirty": bool(inspected.dirty),
-                    "foreign_signals": ["dirty-tree"] if inspected.dirty else [],
+                    "dirty": inspected.dirty,
+                    "foreign_signals": (["dirty-tree"] if inspected.dirty else []),
                     "checkout_identity": checkout_identity.get("checkout_identity"),
                     "git_common_directory_identity": checkout_identity.get(
                         "git_common_directory_identity"
                     ),
                     "manifest_identity": checkout_identity.get("manifest_identity"),
+                    "version_control": checkout_identity.get("version_control", "git"),
+                    "project_identity": checkout_identity.get("project_identity"),
+                    "content_digest": checkout_identity.get("content_digest"),
                 }
         elif checkout_facts is None and selected is not None:
             clean = bool(selected.get("clean", False))
@@ -9334,8 +9621,24 @@ class Session:
                     branch = match.get("branch")
                     if isinstance(branch, str) and branch.startswith("refs/heads/"):
                         branch = branch.removeprefix("refs/heads/")
+                    refreshed_checkout = dict(previous_checkout)
+                    if match.get("version_control") == "none":
+                        # A registered local project has no branch or commit
+                        # to poll. Refresh its bounded tree and registration
+                        # identities from the live discovery record instead
+                        # of carrying stale content facts forward.
+                        for field in (
+                            "path", "name", "manifest_repository",
+                            "version_control", "project_identity",
+                            "content_digest", "manifest_identity",
+                            "checkout_identity",
+                            "git_common_directory_identity",
+                            "file_count", "byte_count", "entry_count",
+                        ):
+                            if field in match:
+                                refreshed_checkout[field] = match[field]
                     current_checkouts[name] = {
-                        **previous_checkout,
+                        **refreshed_checkout,
                         "head": match.get("head"),
                         "branch": branch,
                         "clean": not bool(match.get("dirty")),

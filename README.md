@@ -366,8 +366,9 @@ Optional provider gaps yield `degraded` readiness; required gaps yield
 `blocked` readiness and exit status 5 while preserving the session for recovery.
 
 Outside a declared project, entry establishes a read-only orientation session
-for the nearest Git checkout or explicit `--workspace`. It never infers a
-family root from sibling directories. Explicit definitions remain supported:
+for the nearest Git checkout, explicitly registered local project, or
+explicit `--workspace`. It never infers a family root from sibling
+directories. Explicit definitions remain supported:
 
 ```bash
 ./scripts/mncs-env --state-dir "$MNCS_ENV_STATE" enter \
