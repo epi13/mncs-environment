@@ -1,0 +1,205 @@
+{
+  "schema_version": "mncs.environment.environmental-observation/1",
+  "identity": "ev_generation4_resource_contention_20261218T073039Z",
+  "captured_at": "2026-12-18T07:30:39.568975Z",
+  "measurement_basis": "One read-only snapshot from /proc, filesystem usage, authenticated Fabric status, and Control terminal-job metadata. Process file-descriptor totals are partial because some /proc/<pid>/fd directories were inaccessible or changed during sampling. No process command lines were read.",
+  "related_work": {
+    "parent_campaign_id": "cmp_ecosystem_convergence_20261214",
+    "session_id": "ses_d690aad09c2d85ba",
+    "environment_id": "renv_21ffc47fe0a2fbb2",
+    "work_intent_id": "int_8475157f281c835f",
+    "environment_checkout": "mncs-environment/.worktrees/ecosystem-convergence-20261218-gen4-resource-observation",
+    "environment_source_commit": "6cb3baface7339df7b15ee3a9b3c7bd8c18d2052",
+    "observation_relation": "Concurrent host-resource observation during the requested Generation 4 campaign. No compiler or VM process, compiler worktree, cache, artifact, or acceptance state was started or changed by this observation."
+  },
+  "observation": {
+    "kind": "generation4-concurrent-resource-pressure-snapshot",
+    "source_interface": "Read-only /proc and filesystem counters, authenticated Fabric status, Control terminal-job metadata, and Environment continuation",
+    "request": {
+      "candidate_generation4_session_id": "ses_898559eef36d195d",
+      "candidate_generation4_campaign_id": "cmp_ecosystem_convergence_20261214",
+      "candidate_session_selection_status": "UNKNOWN; continuation was denied because the session is owned by a different authenticated principal",
+      "candidate_work_intent_status": "not independently re-read",
+      "compiler_identity": "UNKNOWN",
+      "compiler_source_revision": "UNKNOWN",
+      "observed_workload_process_pid": 3617810,
+      "observed_workload_process_name": "mncs-vm",
+      "process_to_compiler_session_binding": "UNKNOWN; no authenticated join was available",
+      "additional_compilation": "NOT RUN; preserve the active owner's workload, cache, artifacts, and acceptance baseline",
+      "production_source_candidate": null
+    },
+    "outcome": {
+      "resource_snapshot_status": "OBSERVED",
+      "compilation_status": "NOT RUN",
+      "execution_receipt": null,
+      "generation_identity": "UNKNOWN",
+      "mncs_implementation_status": "UNKNOWN for this workload observation",
+      "mncds_process_status": "UNKNOWN for this workload observation",
+      "assurance_status": "UNKNOWN",
+      "conformance_status": "UNKNOWN",
+      "verification_contention": {
+        "control_owned_terminal_jobs_running": 0,
+        "observed_at": "2026-12-18T07:29:30Z",
+        "external_compiler_or_verification_process_occupancy": "UNKNOWN; process-to-session ownership was not established"
+      },
+      "interpretation": "Scheduling evidence only. This is not compiler execution, production source-family, or Generation 4 acceptance evidence."
+    }
+  },
+  "resource_observation": {
+    "basis": "Direct single-sample host counters; no cgroup limit or time-series sampling.",
+    "logical_cpu_count": 8,
+    "load_average_1_5_15": [
+      1.953125,
+      2.47216796875,
+      2.6025390625
+    ],
+    "memory_total_bytes": 33411305472,
+    "memory_available_bytes": 12341805056,
+    "swap_total_bytes": 8589930496,
+    "swap_free_bytes": 12288,
+    "process_entries_visible": 446,
+    "process_profiles_readable": 444,
+    "process_status_unreadable": 2,
+    "profiled_thread_count": 2099,
+    "profiled_process_fd_total": 6702,
+    "fd_directories_unreadable": 276,
+    "system_file_table_allocated": 25679,
+    "system_file_table_unused": 0,
+    "system_file_table_max": 9223372036854775807,
+    "snapshot_process_nofile_limit": {
+      "soft": 524288,
+      "hard": 524288
+    },
+    "workspace_filesystem_total_bytes": 253282484224,
+    "workspace_filesystem_free_bytes": 89033318400,
+    "highest_rss_processes": [
+      {
+        "pid": 3718825,
+        "name": "mncs-control-mc",
+        "rss_kib": 1578220,
+        "threads": 4
+      },
+      {
+        "pid": 3617810,
+        "name": "mncs-vm",
+        "rss_kib": 1243732,
+        "threads": 1
+      },
+      {
+        "pid": 3072587,
+        "name": "ChatGPT",
+        "rss_kib": 1098932,
+        "threads": 23
+      },
+      {
+        "pid": 3617761,
+        "name": "python3",
+        "rss_kib": 1041400,
+        "threads": 1
+      },
+      {
+        "pid": 8357,
+        "name": "antigravity",
+        "rss_kib": 624456,
+        "threads": 13
+      }
+    ]
+  },
+  "worker_capacity": {
+    "source": "Authenticated Fabric controller.status",
+    "observed_at": "2026-12-18T07:29:30.399654Z",
+    "controller_connected": true,
+    "worker_rendezvous": "RUNNING",
+    "fleet_count": 3,
+    "present_workers": 2,
+    "available_workers": 2,
+    "stale_workers": 0,
+    "stale_capability_inventory_count": 2,
+    "nodes": [
+      {
+        "worker_id": "collamore02-windows",
+        "availability": "UNAVAILABLE",
+        "capability_inventory_status": "UNAVAILABLE"
+      },
+      {
+        "worker_id": "fabric-worker-01",
+        "availability": "AVAILABLE",
+        "capability_inventory_status": "STALE"
+      },
+      {
+        "worker_id": "worker-03",
+        "availability": "AVAILABLE",
+        "capability_inventory_status": "STALE"
+      }
+    ],
+    "dispatch_performed": false
+  },
+  "pressure_hypothesis_role": "candidate scheduling pressure; two dated samples show recurrence of near-exhausted swap but do not establish continuity or causality",
+  "pressure_hypothesis": {
+    "identity": "ph_generation4_resource_contention_20261218",
+    "title": "Avoid new local builds while swap is effectively exhausted and worker capability inventories are stale",
+    "category": "resource-contention",
+    "subsystem": "Environment session admission and resource-aware verification scheduling",
+    "owner": "mncs-environment",
+    "basis": "At capture, 12 KiB of 8 GiB swap was free. The prior 2026-12-17 sample recorded 48 KiB free. Load averages were below the 8 logical CPU count, approximately 11.5 GiB memory was available, and both available Fabric workers had stale capability inventories.",
+    "actionable_recommendation": "Defer duplicate local compiler builds until a fresh sample shows swap headroom; do not treat stale worker capability inventories as verified execution capacity. Refresh worker inventories through the existing Fabric lifecycle before relying on remote dispatch.",
+    "recurrence": "near-exhausted swap observed in two dated snapshots; duration and cause not established",
+    "not_measured": [
+      "compile throughput or delay",
+      "short-interval CPU utilization",
+      "cgroup limits",
+      "worker queue capacity",
+      "worker capability refresh eligibility",
+      "time saved or agent work avoided",
+      "whether all active swap belongs to compiler or VM workload",
+      "compiler-stage coverage or production source-family coverage"
+    ]
+  },
+  "measurement_limits": [
+    "Compiler session selection was denied across an authenticated-principal boundary; compiler identity and source revision are UNKNOWN.",
+    "The observed mncs-vm PID was not bound to a compiler session, generation identity, or source revision.",
+    "Load average is not interval CPU utilization.",
+    "Visible process and file-descriptor totals are partial; 276 descriptor directories were inaccessible or changed during sampling.",
+    "System file-table counts do not attribute descriptors to a workload.",
+    "Fabric reports two available workers but both have stale capability inventories; worker dispatchability was not verified by execution.",
+    "No parsing, type checking, lowering, SSA, emission, native application execution, cache invalidation, determinism, or source-family coverage run was performed."
+  ],
+  "not_measured": [
+    "compiler stage coverage",
+    "production source-family coverage",
+    "unsupported constructs",
+    "cross-module behavior",
+    "incremental invalidation",
+    "determinism",
+    "agent intervention avoided or required"
+  ],
+  "supporting_sources": [
+    {
+      "kind": "environment-campaign-session",
+      "reference": "ses_d690aad09c2d85ba",
+      "relationship": "authorized resource-observation session; no compiler worktree or acceptance baseline changed"
+    },
+    {
+      "kind": "compiler-campaign-session-candidate",
+      "reference": "ses_898559eef36d195d",
+      "relationship": "candidate session identified by prior campaign state; continuation denied under current principal, so current status and source revision were not verified"
+    },
+    {
+      "kind": "prior-resource-observation",
+      "reference": "mncs-environment:evidence/environmental-capability/generation4-resource-contention-observation-20261217.json",
+      "relationship": "2026-12-17 snapshot recorded 48 KiB of swap free; same near-exhausted swap context observed again, without causal attribution"
+    },
+    {
+      "kind": "fabric-controller-status",
+      "reference": "mncs-control:mncs_control_fabric_status@2026-12-18T07:29:30Z",
+      "relationship": "two workers reported available; both capability inventories stale"
+    }
+  ],
+  "recorder": {
+    "campaign_id": "cmp_ecosystem_convergence_20261214",
+    "session_id": "ses_d690aad09c2d85ba",
+    "consumer_id": "local-agent",
+    "environment_id": "renv_21ffc47fe0a2fbb2",
+    "definition_id": "env_d479727df8e9d3ef"
+  }
+}
