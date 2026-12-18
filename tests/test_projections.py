@@ -1220,5 +1220,137 @@ class StructureAuthorityDiagnosticTests(unittest.TestCase):
             {'code': 'inputs-unreadable'})
 
 
+class DoctorProjectionDiagnosticTests(unittest.TestCase):
+    def test_failed_doctor_call_keeps_bounded_diagnostic_and_completion_reference(self):
+        response = {
+            'status': 'failed',
+            'returncode': 1,
+            'provider_request_id': 'req_projection_failure',
+            'completion_reference': {
+                'identity': 'evt_projection_failure',
+                'sequence': 117,
+                'type': 'invocation.completed',
+            },
+            'stderr': 'MNE131: call target failed at /private/workspace/file.mncs',
+            'stdout': '',
+            'truncated': False,
+        }
+        session = SimpleNamespace(
+            _binding=mock.Mock(return_value={
+                'binding_id': 'fixture-binding',
+                'availability': {'status': 'available'},
+            }),
+            invoke=mock.Mock(return_value=response),
+        )
+
+        result = projections_module.diagnose_projection(
+            session, {}, [1, 0, 1], [1, 1, 1])
+
+        self.assertEqual(result['status'], 'failed')
+        diagnostic = result['diagnostic']
+        self.assertEqual(
+            diagnostic['schema_version'],
+            'mncs.environment.projection-provider-diagnostic/1')
+        self.assertEqual(
+            diagnostic['code'], 'doctor-projection-invocation-failed')
+        self.assertEqual(diagnostic['provider_error_code'], 'MNE131')
+        self.assertEqual(
+            diagnostic['completion_reference']['sequence'], 117)
+        self.assertTrue(diagnostic['stderr_sha256'].startswith('sha256:'))
+        self.assertNotIn('stderr', diagnostic)
+        self.assertNotIn('/private/workspace', json.dumps(result))
+        self.assertEqual(
+            projections_module.projection_health_gate(result),
+            ('doctor-projection-failed', diagnostic))
+
+    def test_missing_provider_and_native_repair_decision_remain_fail_closed(self):
+        self.assertEqual(
+            projections_module.projection_health_gate(None),
+            ('doctor-projection-unavailable', None))
+        self.assertEqual(
+            projections_module.projection_health_gate(
+                {'status': 'missing', 'repair': 2}),
+            ('missing', None))
+        self.assertEqual(
+            projections_module.projection_health_gate(
+                {'status': 'current', 'repair': 0}),
+            (None, None))
+
+    def test_reconciliation_stays_pending_and_records_provider_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            target = checkout / '.mncs/project-view.json'
+            target.parent.mkdir()
+            original = b'{"repository":"fixture"}\n'
+            target.write_bytes(original)
+            diagnostic = {
+                'schema_version':
+                    'mncs.environment.projection-provider-diagnostic/1',
+                'code': 'doctor-projection-invocation-failed',
+                'capability': 'mncs-doctor:projection-health',
+                'provider_error_code': 'MNE131',
+            }
+            failure = {
+                'schema_version': 'mncs.environment.projection-diagnostic/1',
+                'status': 'failed',
+                'diagnostic': diagnostic,
+            }
+            declaration = {
+                'id': 'fixture:project-view',
+                'repository': 'fixture',
+                'checkout': str(checkout),
+                'output': '.mncs/project-view.json',
+                'output_kind': 'whole-file',
+                'schema_version': projections_module.semantic_sources.SCHEMA,
+                'owner': 'fixture:project-manifest',
+                'renderer': {'identity': 'machine.project-view', 'version': '1'},
+                'verification': {'required': True},
+            }
+            shared = {
+                'version': 1,
+                'canonical_gen': 0,
+                'observed_gen': 0,
+                'defer_count': 0,
+                'canonical_digest': 'sha256:previous-input',
+                'rendered_digest': projections_module.bytes_digest(original),
+            }
+            session = SimpleNamespace(snapshot={}, session_id='fixture-session')
+
+            with (
+                mock.patch.object(projections_module, '_machine_outputs',
+                                  return_value={}),
+                mock.patch.object(projections_module, 'repo_facts',
+                                  return_value={'head': 'head', 'branch_name': 'main'}),
+                mock.patch.object(projections_module, 'claim_facts',
+                                  return_value={'claim': projections_module.CLAIM_NONE}),
+                mock.patch.object(projections_module, '_read_shared_row',
+                                  return_value=shared),
+                mock.patch.object(projections_module.verification_module,
+                                  'resolve_declared',
+                                  return_value=(projections_module.VERDICT_PASS,
+                                                'ev:verified', {}, [])),
+                mock.patch.object(projections_module, 'source_state',
+                                  return_value={'identity': 'sha256:current-input',
+                                                'sources': []}),
+                mock.patch.object(projections_module, 'render_cached',
+                                  return_value=(original, 'ok', False)),
+                mock.patch.object(projections_module.semantic_sources,
+                                  'validate_output'),
+                mock.patch.object(projections_module.semantic_sources,
+                                  'output_identity', return_value='sha256:output'),
+                mock.patch.object(projections_module, 'diagnose_projection',
+                                  return_value=failure),
+                mock.patch.object(projections_module, '_retain_shared'),
+            ):
+                record = projections_module._reconcile_one(
+                    session, declaration, 'sha256:current-input', {}, 'ambient')
+
+            self.assertEqual(record['outcome'], 'deferred')
+            self.assertEqual(record['gate_reason'], 'doctor-projection-failed')
+            self.assertIsNone(record['health'])
+            self.assertEqual(record['health_diagnostic'], diagnostic)
+            self.assertEqual(target.read_bytes(), original)
+
+
 if __name__ == "__main__":
     unittest.main()

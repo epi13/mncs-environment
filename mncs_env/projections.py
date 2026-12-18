@@ -783,18 +783,71 @@ def diagnose_projection(session, declaration, health, repair):
         if cache_key in pass_cache:
             cached = pass_cache[cache_key]
             return dict(cached) if isinstance(cached, dict) else None
+
+    def failed(category: str, response: Any = None,
+               error: BaseException | None = None) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            'schema_version': 'mncs.environment.projection-diagnostic/1',
+            'status': 'failed',
+            'diagnostic': {
+                'schema_version': 'mncs.environment.projection-provider-diagnostic/1',
+                'code': category,
+                'capability': capability,
+            },
+        }
+        detail = result['diagnostic']
+        if isinstance(response, dict):
+            request_id = response.get('provider_request_id')
+            if isinstance(request_id, str) and len(request_id) <= 160:
+                detail['provider_request_id'] = request_id
+            completion = response.get('completion_reference')
+            if isinstance(completion, dict):
+                reference = {}
+                for key in ('identity', 'sequence', 'type'):
+                    value = completion.get(key)
+                    if ((key == 'sequence' and type(value) is int)
+                            or (key != 'sequence' and isinstance(value, str)
+                                and len(value) <= 160)):
+                        reference[key] = value
+                if reference:
+                    detail['completion_reference'] = reference
+            returncode = response.get('returncode')
+            if type(returncode) is int:
+                detail['returncode'] = returncode
+            detail['truncated'] = response.get('truncated') is True
+            for stream in ('stderr', 'stdout'):
+                output = response.get(stream)
+                if isinstance(output, str):
+                    encoded = output.encode('utf-8')
+                    detail[f'{stream}_bytes'] = len(encoded)
+                    detail[f'{stream}_sha256'] = 'sha256:' + hashlib.sha256(
+                        encoded).hexdigest()
+            stderr = response.get('stderr')
+            if isinstance(stderr, str):
+                match = re.search(r'\b[A-Z]{2,8}\d{2,4}\b', stderr)
+                if match:
+                    detail['provider_error_code'] = match.group(0)
+        if error is not None:
+            detail['exception_type'] = type(error).__name__[:80]
+        if cache_key is not None:
+            pass_cache[cache_key] = dict(result)
+        return result
+
     try:
         response = session.invoke(capability, ['--facts-json', json.dumps(
             {'health': health, 'repair': repair})], timeout_seconds=120)
-        if response.get('status') != 'ok':
-            if cache_key is not None:
-                pass_cache[cache_key] = None
-            return None
+    except Exception as error:
+        return failed('doctor-projection-invocation-exception', error=error)
+    if not isinstance(response, dict) or response.get('status') != 'ok':
+        return failed('doctor-projection-invocation-failed', response)
+    try:
         envelope = json.loads(response['stdout'])
-        if envelope.get('schema_version') != 'mncs.projection-health/1':
-            if cache_key is not None:
-                pass_cache[cache_key] = None
-            return None
+    except (TypeError, ValueError, KeyError) as error:
+        return failed('doctor-projection-invalid-response', response, error)
+    if (not isinstance(envelope, dict)
+            or envelope.get('schema_version') != 'mncs.projection-health/1'):
+        return failed('doctor-projection-invalid-response', response)
+    try:
         for receipt in envelope.get('provenance', []):
             if callable(getattr(session.store, 'put_record', None)):
                 for item in (receipt.get('build'), receipt):
@@ -804,14 +857,24 @@ def diagnose_projection(session, declaration, health, repair):
                     schema = item['schema_version'].encode()
                     if session.store.get_record(schema, address) is None:
                         session.store.put_record(schema, address, item)
-        verdict = {k: v for k, v in envelope.items() if k != 'provenance'}
-        if cache_key is not None:
-            pass_cache[cache_key] = dict(verdict)
-        return verdict
-    except (OSError, ValueError, KeyError, RuntimeError):
-        if cache_key is not None:
-            pass_cache[cache_key] = None
-        return None
+    except Exception as error:
+        return failed('doctor-projection-receipt-persistence-failed', response, error)
+    verdict = {k: v for k, v in envelope.items() if k != 'provenance'}
+    if cache_key is not None:
+        pass_cache[cache_key] = dict(verdict)
+    return verdict
+
+
+def projection_health_gate(health: dict[str, Any] | None) -> tuple[str | None, dict[str, Any] | None]:
+    """Return a fail-closed gate reason and any bounded provider diagnostic."""
+    if health is None:
+        return 'doctor-projection-unavailable', None
+    diagnostic = health.get('diagnostic')
+    if isinstance(diagnostic, dict):
+        return 'doctor-projection-failed', diagnostic
+    if health.get('repair') == 2:
+        return str(health.get('status') or 'doctor-projection-blocked'), None
+    return None, None
 
 
 def render_projection(session, declaration: dict[str, Any], checkout: Path,
@@ -1726,9 +1789,13 @@ def _reconcile_one(session, declaration: dict[str, Any],
              int(claimed['claim'] == CLAIM_FOREIGN)],
             [1, int(claimed['claim'] != CLAIM_FOREIGN), 1])
         record['health'] = health
-        if health is None or health.get('repair') == 2:
+        health_gate_reason, health_diagnostic = projection_health_gate(health)
+        if health_diagnostic is not None:
+            record['health'] = None
+            record['health_diagnostic'] = health_diagnostic
+        if health_gate_reason is not None:
             record.update({'outcome': 'deferred', 'gate_reason':
-                           health.get('status') if health else 'doctor-projection-unavailable'})
+                           health_gate_reason})
             _retain_shared(session, rows, projection_id, shared, canonical, observed,
                 digest, STATUS_BLOCKED, defer_count + 1, verdict, evidence_id, seen)
             return record
