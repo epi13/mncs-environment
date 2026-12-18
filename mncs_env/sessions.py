@@ -9630,7 +9630,9 @@ class Session:
                         for field in (
                             "path", "name", "manifest_repository",
                             "version_control", "project_identity",
-                            "content_digest", "manifest_identity",
+                            "content_digest", "content_file_count",
+                            "content_byte_count", "content_entry_count",
+                            "manifest_identity",
                             "checkout_identity",
                             "git_common_directory_identity",
                             "file_count", "byte_count", "entry_count",

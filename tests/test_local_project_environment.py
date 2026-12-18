@@ -164,6 +164,12 @@ def test_local_project_environment_claim_resume_projection_and_completion(tmp_pa
     assert selected["version_control"] == "none"
     first_content_identity = selected["content_digest"]
     assert inspected["repo_facts"][project.name]["content_digest"] == first_content_identity
+    first_facts = workspace.local_project_tree_facts(project)
+    for field in (
+        "content_file_count", "content_byte_count", "content_entry_count",
+    ):
+        assert selected[field] == first_facts[field]
+        assert inspected["repo_facts"][project.name][field] == first_facts[field]
 
     code, claim = _run_cli(state, project, "claims", session_id, "--acquire", project.name,
                            "--reason", "coordinate local project work")
@@ -185,6 +191,12 @@ def test_local_project_environment_claim_resume_projection_and_completion(tmp_pa
     assert updated["project_identity"] == selected["project_identity"]
     assert updated["content_digest"] != first_content_identity
     assert refreshed["repo_facts"][project.name]["content_digest"] == updated["content_digest"]
+    updated_facts = workspace.local_project_tree_facts(project)
+    for field in (
+        "content_file_count", "content_byte_count", "content_entry_count",
+    ):
+        assert updated[field] == updated_facts[field]
+        assert refreshed["repo_facts"][project.name][field] == updated_facts[field]
     assert refreshed["checkpoints"]
 
     code, refreshed_claim = _run_cli(
