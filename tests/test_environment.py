@@ -8305,15 +8305,21 @@ class SessionTests(unittest.TestCase):
 
             def first_call(_binding, _argv, **kwargs):
                 root = Path(kwargs["env"]["MNCS_ENV_SESSION_ARTIFACT_DIR"])
-                (root / "cache.json").write_text('{"generation":1}', encoding="utf-8")
+                cache = Path(kwargs["env"]["MNCS_PROVIDER_CACHE"])
+                self.assertEqual(cache, root / "provider-cache")
+                cache.mkdir()
+                (cache / "cache.json").write_text('{"generation":1}', encoding="utf-8")
                 return {"status": "ok", "returncode": 0, "stdout": "first", "stderr": ""}
 
             with mock.patch.object(
                 sessions.capabilities_module, "invoke", side_effect=first_call,
             ):
-                first = session.invoke("artifact-cache", [])
+                first = session.invoke("artifact-cache", [], env={
+                    "MNCS_PROVIDER_CACHE": str(state / "outside-cache"),
+                })
             first_reference = first["artifact_store_ref"]
             session.close()
+            self.assertFalse((state / "outside-cache").exists())
 
             # A fresh Environment process reopens the Store and materializes
             # the exact prior cache into a new private scratch directory.
@@ -8325,12 +8331,14 @@ class SessionTests(unittest.TestCase):
 
             def second_call(_binding, _argv, **kwargs):
                 root = Path(kwargs["env"]["MNCS_ENV_SESSION_ARTIFACT_DIR"])
-                observed_directories.append(root)
+                cache = Path(kwargs["env"]["MNCS_PROVIDER_CACHE"])
+                self.assertEqual(cache, root / "provider-cache")
+                observed_directories.append(cache)
                 self.assertEqual(
-                    (root / "cache.json").read_text(encoding="utf-8"),
+                    (cache / "cache.json").read_text(encoding="utf-8"),
                     '{"generation":1}',
                 )
-                (root / "cache.json").write_text('{"generation":2}', encoding="utf-8")
+                (cache / "cache.json").write_text('{"generation":2}', encoding="utf-8")
                 return {"status": "ok", "returncode": 0, "stdout": "second", "stderr": ""}
 
             with mock.patch.object(
@@ -8341,6 +8349,10 @@ class SessionTests(unittest.TestCase):
             self.assertFalse(observed_directories[0].exists())
             stored = evidence_store.read(
                 reopened, "capability-invocation-artifacts", second["artifact_store_ref"],
+            )
+            self.assertEqual(
+                stored["files"][0]["path"],
+                "provider-cache/cache.json",
             )
             self.assertEqual(
                 stored["files"][0]["sha256"],

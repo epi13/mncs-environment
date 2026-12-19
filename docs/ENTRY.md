@@ -89,6 +89,16 @@ the timestamp does not turn that context into current execution permission.
 Invocation still refreshes its selection and repeats every live admission and
 locked checkout check. Reusing an earlier advisory cannot bypass changed state.
 
+## Provider artifact cache
+
+Each bound provider invocation receives `MNCS_PROVIDER_CACHE`, a directory
+inside that invocation's session and capability artifact workspace. Providers
+that cache generated artifacts should use this path instead of a home-directory
+fallback. For canonical Store persistence, Environment restores the previous
+capability cache before invocation and publishes the updated files afterward.
+The artifact workspace rejects unsafe paths and is bounded to 256 files, 32 MiB
+per file, and 64 MiB total.
+
 `mncs-env claims SESSION` returns a bounded page of the latest held claim
 record for each scope, including expired held records with `live: false` so
 stale work remains discoverable. The default page contains at most 25 records

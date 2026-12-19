@@ -7490,6 +7490,9 @@ class Session:
                     invocation_env = dict(env or {})
                     invocation_env.update(self._selected_runtime_environment(binding))
                     invocation_env["MNCS_ENV_SESSION_ARTIFACT_DIR"] = str(artifact_workspace.path)
+                    invocation_env["MNCS_PROVIDER_CACHE"] = str(
+                        Path(artifact_workspace.path) / "provider-cache"
+                    )
                     invocation_env.update(input_workspace.environment())
                     parent_request_id = os.environ.get("MNCS_ENV_RPC_REQUEST_ID")
                     if (not isinstance(parent_request_id, str)
