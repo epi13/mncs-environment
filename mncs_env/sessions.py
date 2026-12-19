@@ -2030,16 +2030,20 @@ def _resolve_declared_runtime_toolchain_checkouts(
     workspace_root: str | Path,
     provider_roots: dict[str, Path],
     provider_facts: dict[str, dict[str, Any]],
+    *,
+    writable_repositories: set[str] | None = None,
 ) -> tuple[dict[str, Path], dict[str, dict[str, Any]], dict[str, dict[str, str]]]:
     """Resolve exact manifest-declared toolchains without granting write scope.
 
     External dependencies are limited to their direct workspace checkout,
     which must have a matching repository identity and a clean Git tree.
-    Already-selected checkouts keep their existing claim semantics. Runtime
-    dependency facts are recorded in capability provenance, never in
+    Already-selected checkouts keep their existing cleanliness rules, while
+    ``read_only`` reflects the session's effective repository write scope.
+    Runtime dependency facts are recorded in capability provenance, never in
     ``selected_checkouts`` where they could be mistaken for an effect target.
     """
     root = Path(workspace_root).resolve()
+    writable = set(writable_repositories or ())
     references = capabilities_module.declared_repository_toolchain_references(
         provider_roots
     )
@@ -2048,7 +2052,8 @@ def _resolve_declared_runtime_toolchain_checkouts(
     diagnostics: dict[str, dict[str, str]] = {}
     for repository, declared_by in sorted(references.items()):
         selected_root = provider_roots.get(repository)
-        read_only = selected_root is None
+        external_dependency = selected_root is None
+        read_only = external_dependency or repository not in writable
         try:
             # Match ordinary workspace selection (for example mncs-commons
             # lives at MNCS-Commons). Keep its bounded, unambiguous identity
@@ -2076,7 +2081,7 @@ def _resolve_declared_runtime_toolchain_checkouts(
                 "reason": "checkout Git head or manifest repository identity is unavailable",
             }
             continue
-        if read_only and observed.dirty:
+        if external_dependency and observed.dirty:
             diagnostics[repository] = {
                 "code": "runtime-toolchain-checkout-dirty",
                 "reason": "unclaimed runtime toolchain checkout is not clean",
@@ -2085,7 +2090,7 @@ def _resolve_declared_runtime_toolchain_checkouts(
 
         identity = _repository_checkout_identity(root, repository, resolved)
         source_ref = (
-            "selected-checkout" if not read_only
+            "selected-checkout" if not external_dependency
             else "provider-declared-read-only-toolchain"
         )
         roots[repository] = resolved
@@ -2109,6 +2114,8 @@ def _discover_consumed_provider_bindings(
     consumer_roots: dict[str, Path],
     consumer_facts: dict[str, dict[str, Any]],
     workspace_repositories: list[dict[str, Any]],
+    *,
+    writable_repositories: set[str] | None = None,
 ) -> tuple[
     list[dict[str, Any]],
     dict[str, Path],
@@ -2381,6 +2388,7 @@ def _discover_consumed_provider_bindings(
     runtime_roots, runtime_facts, runtime_diagnostics = (
         _resolve_declared_runtime_toolchain_checkouts(
             root, all_provider_roots, all_provider_facts,
+            writable_repositories=writable_repositories,
         )
     )
     discovered = capabilities_module.discover_capabilities(
@@ -2675,6 +2683,14 @@ def resolve_environment(
         workspace_root, definition=definition
     )
     requirements = readiness_module.validate_requirements(definition)
+    intent = parse_intent(
+        definition.get("intent", {"goal": definition.get("goal", "unspecified")})
+    )
+    protected = sorted(
+        set(intent.get("protected_repositories", []))
+        | set(definition.get("protected_repositories", []))
+    )
+    writable_repositories = set(intent.get("repositories", [])) - set(protected)
     execution_roles = composition.validate(definition.get("execution_roles", {}))
     execution_compatibility_service = composition.validate_compatibility_service(
         definition.get("execution_compatibility_service"), requirements.get("services", []))
@@ -2860,7 +2876,8 @@ def resolve_environment(
         workspace_view["selected_checkouts"] = selected_facts
         (runtime_toolchain_roots, runtime_toolchain_facts,
          runtime_toolchain_diagnostics) = _resolve_declared_runtime_toolchain_checkouts(
-            resolved_root, selected_roots, selected_facts
+            resolved_root, selected_roots, selected_facts,
+            writable_repositories=writable_repositories,
         )
         workspace_view["runtime_toolchain_checkouts"] = [
             runtime_toolchain_facts[name]
@@ -2897,6 +2914,7 @@ def resolve_environment(
             _discover_consumed_provider_bindings(
                 resolved_root, selected_roots, selected_facts,
                 workspace_view.get("repositories", []),
+                writable_repositories=writable_repositories,
             )
         )
         workspace_view["consumed_provider_diagnostics"] = (
@@ -2972,11 +2990,6 @@ def resolve_environment(
                 if store_provider is not None else None
             ),
         )
-    intent = parse_intent(definition.get("intent", {"goal": definition.get("goal", "unspecified")}))
-    protected = sorted(
-        set(intent.get("protected_repositories", []))
-        | set(definition.get("protected_repositories", []))
-    )
     try:
         live_claims = claims_module.active_claims(backend_store.read_claims())
     finally:
@@ -9818,6 +9831,9 @@ class Session:
         selected = self.snapshot.get("selected_checkouts", {})
         discovered = old_bindings
         if workspace_root and selected:
+            writable_repositories = set(
+                self.effective_authority().get("writable", [])
+            )
             roots: dict[str, Path] = {}
             facts: dict[str, dict[str, Any]] = {}
             composed_scope_repositories = set(
@@ -9845,7 +9861,8 @@ class Session:
                 facts[str(repository)] = dict(record, path=str(path))
             (runtime_toolchain_roots, runtime_toolchain_facts,
              runtime_toolchain_diagnostics) = _resolve_declared_runtime_toolchain_checkouts(
-                workspace_root, roots, facts
+                workspace_root, roots, facts,
+                writable_repositories=writable_repositories,
             )
             workspace_snapshot = dict(self.snapshot.get("workspace", {}))
             workspace_snapshot["runtime_toolchain_checkouts"] = [
@@ -9879,6 +9896,7 @@ class Session:
                     (self.snapshot.get("workspace") or {}).get(
                         "repositories", [],
                     ),
+                    writable_repositories=writable_repositories,
                 )
             )
             discovered.extend(consumed_provider_bindings)

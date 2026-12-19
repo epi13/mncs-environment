@@ -4727,6 +4727,144 @@ class CapabilityTests(unittest.TestCase):
             self.assertNotIn("mncs-commons", roots)
             self.assertIn("mncs-commons", diagnostics)
 
+    def test_manifest_test_toolchain_selected_read_only_uses_session_authority(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            language = self._git_checkout(
+                root / "mncs-language", "mncs-language", {"contracts": {}}
+            )
+            provider = self._git_checkout(
+                root / "mncs-automation", "mncs-automation", {
+                    "contracts": {"provides": [{
+                        "contract": "automation:run",
+                        "effects": ["read"],
+                        "invocation": {
+                            "kind": "executable",
+                            "path": "run.sh",
+                            "toolchain": {
+                                "repository": "mncs-language",
+                                "path": "README.md",
+                            },
+                        },
+                    }]},
+                },
+            )
+            run_script = provider / "run.sh"
+            run_script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            run_script.chmod(0o755)
+            (language / "uncommitted.txt").write_text("protected source\n", encoding="utf-8")
+            provider_roots = {
+                "mncs-automation": provider,
+                "mncs-language": language,
+            }
+            provider_facts = {
+                repository: {"repository": repository, "path": str(path)}
+                for repository, path in provider_roots.items()
+            }
+
+            roots, facts, diagnostics = sessions._resolve_declared_runtime_toolchain_checkouts(
+                root,
+                provider_roots,
+                provider_facts,
+                writable_repositories={"mncs-automation"},
+            )
+            self.assertEqual(diagnostics, {})
+            self.assertEqual(roots["mncs-language"], language)
+            self.assertTrue(facts["mncs-language"]["read_only"])
+            self.assertFalse(facts["mncs-language"]["clean"])
+            self.assertEqual(facts["mncs-language"]["source_ref"], "selected-checkout")
+
+            _roots, writable_facts, writable_diagnostics = (
+                sessions._resolve_declared_runtime_toolchain_checkouts(
+                    root,
+                    provider_roots,
+                    provider_facts,
+                    writable_repositories={"mncs-automation", "mncs-language"},
+                )
+            )
+            self.assertEqual(writable_diagnostics, {})
+            self.assertFalse(writable_facts["mncs-language"]["read_only"])
+
+            selected_binding = next(
+                item for item in capabilities.discover_capabilities(
+                    root,
+                    repository_roots={"mncs-automation": provider},
+                    checkout_facts={"mncs-automation": provider_facts["mncs-automation"]},
+                    runtime_toolchain_roots={"mncs-language": language},
+                    runtime_toolchain_facts=facts,
+                ) if item["capability"] == "mncs-automation:automation:run"
+            )
+            self.assertTrue(
+                selected_binding["provenance"]["toolchain_checkouts"][0]["read_only"]
+            )
+            writable_binding = next(
+                item for item in capabilities.discover_capabilities(
+                    root,
+                    repository_roots={"mncs-automation": provider},
+                    checkout_facts={"mncs-automation": provider_facts["mncs-automation"]},
+                    runtime_toolchain_roots={"mncs-language": language},
+                    runtime_toolchain_facts=writable_facts,
+                ) if item["capability"] == "mncs-automation:automation:run"
+            )
+            self.assertFalse(
+                writable_binding["provenance"]["toolchain_checkouts"][0]["read_only"]
+            )
+
+            protected_environment = sessions.resolve_environment(
+                definition={
+                    "name": "selected-protected-toolchain-test",
+                    "workspace_scope": {
+                        "kind": "workspace",
+                        "repositories": ["mncs-automation", "mncs-language"],
+                    },
+                    "intent": {
+                        "goal": "bind a selected protected toolchain read-only",
+                        "repositories": ["mncs-automation"],
+                        "protected_repositories": ["mncs-language"],
+                    },
+                },
+                workspace_root=root,
+                state_dir=root / "protected-environment-state",
+                consumer_id="capability-test",
+                backend="file",
+                verify_on_open=False,
+            )
+            protected_toolchain = next(
+                item for item in protected_environment["workspace"][
+                    "runtime_toolchain_checkouts"
+                ] if item["repository"] == "mncs-language"
+            )
+            self.assertTrue(protected_toolchain["read_only"])
+            self.assertIn(
+                "mncs-language",
+                protected_environment["authority"]["protected_repositories"],
+            )
+
+            writable_environment = sessions.resolve_environment(
+                definition={
+                    "name": "selected-writable-toolchain-test",
+                    "workspace_scope": {
+                        "kind": "workspace",
+                        "repositories": ["mncs-automation", "mncs-language"],
+                    },
+                    "intent": {
+                        "goal": "bind a selected writable toolchain",
+                        "repositories": ["mncs-automation", "mncs-language"],
+                    },
+                },
+                workspace_root=root,
+                state_dir=root / "writable-environment-state",
+                consumer_id="capability-test",
+                backend="file",
+                verify_on_open=False,
+            )
+            writable_toolchain = next(
+                item for item in writable_environment["workspace"][
+                    "runtime_toolchain_checkouts"
+                ] if item["repository"] == "mncs-language"
+            )
+            self.assertFalse(writable_toolchain["read_only"])
+
     def test_declared_external_toolchain_is_readonly_and_does_not_add_provider_or_effect_scope(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             workspace_root = Path(directory)
@@ -4774,6 +4912,7 @@ class CapabilityTests(unittest.TestCase):
                 workspace_root,
                 {"mncs-automation": provider},
                 {"mncs-automation": {"path": str(provider)}},
+                writable_repositories={"mncs-automation"},
             )
             self.assertEqual(diagnostics, {})
             self.assertEqual(set(roots), {"mncs-language"})
