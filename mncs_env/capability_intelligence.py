@@ -41,6 +41,8 @@ from .sessions import (
     is_campaign_charter_evidence_path,
     is_valid_context_response_summary,
     normalize_campaign_observation_preflight,
+    normalize_campaign_evidence,
+    verify_registered_project_campaign_evidence,
 )
 from .store_backend import StoreIntegrityFailure, StoreUnavailable
 
@@ -587,6 +589,19 @@ def _validate_reference(reference: Any) -> dict[str, str] | None:
     if isinstance(sha256, str):
         result["sha256"] = sha256
     return result
+
+
+def _validate_non_git_campaign_evidence_reference(
+    reference: Any,
+) -> dict[str, str] | None:
+    """Validate the explicit registered-project form of a campaign pointer."""
+    if not isinstance(reference, dict) or reference.get("version_control") != "none":
+        return None
+    try:
+        normalized = normalize_campaign_evidence([reference])
+    except ValueError:
+        return None
+    return normalized[0] if normalized else None
 
 
 def _validate_source_pointer(source: Any) -> dict[str, str] | None:
@@ -7721,6 +7736,10 @@ def _compact_campaign_evidence_priority_rows(
         retained_source_fields = {
             "campaign_state_checkpoint_id", "campaign_observation_preflight",
             "recorded_at", "evidence_count",
+            "non_git_project_evidence_count",
+            "non_git_project_evidence_verified_count",
+            "non_git_project_evidence_references",
+            "non_git_project_evidence_references_truncated",
             "evidence_page_truncated", "evidence_page_offset",
             "evidence_page_limit", "previous_evidence_offset",
             "next_evidence_offset", "evidence_history_pages_requested",
@@ -8164,6 +8183,9 @@ def _compact_projection(
         for key in ("campaign_charter_status", "campaign_charter_reference_count",
                     "campaign_observation_preflight",
                     "evidence_count", "evidence_page_truncated",
+                    "non_git_project_evidence_count",
+                    "non_git_project_evidence_verified_count",
+                    "non_git_project_evidence_references_truncated",
                     "evidence_page_offset", "evidence_page_limit",
                     "previous_evidence_offset", "next_evidence_offset",
                     "evidence_history_pages_requested",
@@ -8200,6 +8222,21 @@ def _compact_projection(
             or source.get(key) is not None
         )
     }
+    non_git_reference_views = source.get(
+        "non_git_project_evidence_references",
+    )
+    if isinstance(non_git_reference_views, list):
+        compact_source["non_git_project_evidence_references"] = [
+            {
+                key: _short_text(value, 256 if key == "path" else 160)
+                for key, value in item.items()
+                if isinstance(value, str)
+            }
+            for item in non_git_reference_views[:4]
+            if isinstance(item, dict)
+        ]
+        if len(non_git_reference_views) > 4:
+            compact_source["non_git_project_evidence_references_truncated"] = True
     evidence_visibility = source.get("evidence_visibility")
     if isinstance(evidence_visibility, dict):
         compact_visibility = {
@@ -31811,9 +31848,34 @@ def project(
         campaign_identity=campaign.get("identity"),
         deadline=read_deadline,
     )
+    non_git_campaign_references = [
+        pointer
+        for raw, _page_index, _page_entry_index in page_entries
+        if (pointer := _validate_non_git_campaign_evidence_reference(raw))
+        is not None
+    ]
+    non_git_only_evidence_page = (
+        bool(page_entries)
+        and len(non_git_campaign_references) == len(page_entries)
+    )
+    non_git_campaign_reference_statuses = (
+        verify_registered_project_campaign_evidence(
+            session, non_git_campaign_references,
+        )
+    )
     for raw, page_index, _page_entry_index in page_entries:
         pointer = _validate_reference(raw)
         if pointer is None:
+            non_git_pointer = _validate_non_git_campaign_evidence_reference(raw)
+            if non_git_pointer is None:
+                continue
+            references.append({
+                **non_git_pointer,
+                "verification": non_git_campaign_reference_statuses.get(
+                    non_git_pointer["identity"],
+                    "campaign-reference-not-verified",
+                ),
+            })
             continue
         if not _is_observation_reference(pointer):
             verification = (
@@ -33139,7 +33201,7 @@ def project(
         status = "partial"
     elif observations:
         status = "ready"
-    elif page_entries:
+    elif page_entries and not non_git_only_evidence_page:
         status = "partial"
     else:
         status = "no-observations"
@@ -33289,6 +33351,19 @@ def project(
     session_activity_candidate_summary = (
         _session_activity_pressure_candidate_summary(activity)
     )
+    non_git_reference_views = [
+        {
+            key: reference[key]
+            for key in (
+                "identity", "repository", "version_control",
+                "project_identity", "content_digest", "path", "sha256",
+                "verification",
+            )
+            if isinstance(reference.get(key), str)
+        }
+        for reference in references
+        if reference.get("version_control") == "none"
+    ]
     projection: dict[str, Any] = {
         "schema_version": SCHEMA,
         "identity": "eci_" + digest_hex({
@@ -33371,6 +33446,19 @@ def project(
             "recorded_at": state.get("recorded_at"),
             "recorded_by": state.get("recorded_by"),
             "evidence_count": state.get("evidence_count", 0),
+            **({
+                "non_git_project_evidence_count": len(non_git_reference_views),
+                "non_git_project_evidence_verified_count": sum(
+                    item.get("verification") == "verified"
+                    for item in non_git_reference_views
+                ),
+                "non_git_project_evidence_references": (
+                    non_git_reference_views[:8]
+                ),
+                "non_git_project_evidence_references_truncated": (
+                    len(non_git_reference_views) > 8
+                ),
+            } if non_git_reference_views else {}),
             "evidence_page_truncated": page_truncated,
             "evidence_page_offset": (
                 state.get("evidence_offset")
@@ -33441,7 +33529,10 @@ def project(
                     session_ambient_owner_pass_activity_digest
                 ),
             } if session_ambient_owner_pass_activity_digest is not None else {}),
-            "observation_records_considered": len(references),
+            "observation_records_considered": sum(
+                _is_observation_reference(reference)
+                for reference in references
+            ),
             "observation_records_verified": len(observations),
             "observation_records_unavailable": unavailable,
             **({

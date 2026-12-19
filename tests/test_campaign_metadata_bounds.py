@@ -25,6 +25,18 @@ def _reference(index: int, *, path: str | None = None) -> dict[str, str]:
     }
 
 
+def _non_git_reference() -> dict[str, str]:
+    return {
+        "identity": "ev_registered_local_project",
+        "repository": "mncs-alpine",
+        "version_control": "none",
+        "project_identity": "mncs.local-project:mncs-alpine",
+        "content_digest": "sha256:" + "a" * 64,
+        "path": "evidence/receipt.json",
+        "sha256": "b" * 64,
+    }
+
+
 def test_campaign_evidence_allows_growth_past_previous_transport_limit() -> None:
     references = [
         _reference(index, path=f"evidence/{'x' * 120}_{index:03d}.json")
@@ -78,3 +90,35 @@ def test_environment_capability_observation_digest_rule_preserves_history() -> N
     )
     assert normalized[0]["path"] == "evidence/compiler/source.json"
     assert "sha256" not in normalized[0]
+
+
+def test_campaign_evidence_accepts_registered_non_git_pointer_without_commit() -> None:
+    reference = _non_git_reference()
+
+    assert normalize_campaign_evidence([reference]) == [reference]
+    assert "commit" not in normalize_campaign_evidence([reference])[0]
+
+    for invalid in (
+        {key: value for key, value in reference.items() if key != "sha256"},
+        {**reference, "commit": "a" * 40},
+        {**reference, "version_control": "git"},
+        {**reference, "content_digest": "a" * 64},
+        {**reference, "path": "../receipt.json"},
+    ):
+        with pytest.raises(ValueError):
+            normalize_campaign_evidence([invalid])
+
+
+def test_campaign_evidence_rejects_registered_non_git_identity_collision() -> None:
+    reference = _non_git_reference()
+    conflicting = {
+        **reference,
+        "repository": "another-local-project",
+        "project_identity": "mncs.local-project:another-local-project",
+        "content_digest": "sha256:" + "c" * 64,
+        "path": "evidence/other.json",
+        "sha256": "d" * 64,
+    }
+
+    with pytest.raises(ValueError, match="duplicate campaign evidence identity"):
+        normalize_campaign_evidence([reference, conflicting])

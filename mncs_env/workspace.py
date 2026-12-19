@@ -8,8 +8,9 @@ resets, cleans, or checks out over anything.
 
 from __future__ import annotations
 
-import json
+import errno
 import hashlib
+import json
 import os
 import shutil
 import stat
@@ -520,6 +521,163 @@ def local_project_tree_facts(repo: Path) -> dict[str, Any]:
             "content_entry_count": entry_count,
             "project_identity": registration["identity"],
             "repository": registration["repository"]}
+
+
+def read_registered_local_project_file(
+    project: str | Path,
+    relative_path: str,
+    *,
+    max_bytes: int = MAX_LOCAL_PROJECT_FILE_BYTES,
+) -> bytes:
+    """Read one bounded regular file without following any symbolic link.
+
+    The caller is responsible for validating the registered project's tree
+    identity before and after a group of reads. This helper owns the stricter
+    file boundary: every path component is opened relative to a directory
+    descriptor with ``O_NOFOLLOW``, so an artifact path cannot escape through
+    a symlink even if the project tree contains an otherwise in-bound link.
+    """
+    try:
+        relative_path_size = (
+            len(relative_path.encode("utf-8"))
+            if isinstance(relative_path, str) else 0
+        )
+    except UnicodeEncodeError:
+        relative_path_size = 1025
+    if (not isinstance(relative_path, str) or not relative_path
+            or relative_path_size > 1024
+            or relative_path.startswith(("/", "~")) or "\\" in relative_path
+            or "\x00" in relative_path
+            or any(part in ("", ".", "..", ".git")
+                   for part in relative_path.split("/"))):
+        raise WorkspaceResolutionError(
+            "registered local project file path must be normalized and relative",
+            diagnostics={"code": "local-project-file-path-invalid"},
+        )
+    if (type(max_bytes) is not int or not 0 <= max_bytes
+            <= MAX_LOCAL_PROJECT_FILE_BYTES):
+        raise ValueError(
+            f"registered local project file read limit must be between 0 and "
+            f"{MAX_LOCAL_PROJECT_FILE_BYTES} bytes"
+        )
+
+    raw_root = Path(project).expanduser()
+    absolute_root = Path(os.path.abspath(raw_root))
+    try:
+        resolved_root = absolute_root.resolve(strict=True)
+    except OSError as error:
+        raise WorkspaceResolutionError(
+            "registered local project is unavailable",
+            diagnostics={"code": "local-project-unavailable",
+                         "error": type(error).__name__},
+        ) from None
+    if absolute_root != resolved_root:
+        raise WorkspaceResolutionError(
+            "registered local project path traverses a symbolic link",
+            diagnostics={"code": "local-project-path-invalid"},
+        )
+    if local_project_registration(resolved_root) is None:
+        raise WorkspaceResolutionError(
+            "selected directory is not an explicitly registered non-Git project",
+            diagnostics={"code": "local-project-unregistered"},
+        )
+
+    directory_flag = getattr(os, "O_DIRECTORY", None)
+    nofollow_flag = getattr(os, "O_NOFOLLOW", None)
+    if not isinstance(directory_flag, int) or not isinstance(nofollow_flag, int):
+        raise WorkspaceResolutionError(
+            "registered local project reads require no-follow directory support",
+            diagnostics={"code": "local-project-safe-open-unavailable"},
+        )
+    directory_flags = os.O_RDONLY | directory_flag | nofollow_flag
+    opened_directories: list[int] = []
+    try:
+        current_fd = os.open(os.sep, directory_flags)
+        opened_directories.append(current_fd)
+        for component in resolved_root.parts[1:]:
+            next_fd = os.open(component, directory_flags, dir_fd=current_fd)
+            opened_directories.append(next_fd)
+            current_fd = next_fd
+
+        root_fd = current_fd
+        root_stat = os.fstat(root_fd)
+        if not stat.S_ISDIR(root_stat.st_mode):
+            raise OSError("registered local project root is not a directory")
+
+        relative_parts = relative_path.split("/")
+        parent_fd = root_fd
+        for index, component in enumerate(relative_parts[:-1]):
+            candidate = resolved_root.joinpath(*relative_parts[:index + 1])
+            if local_project_registration(candidate) is not None:
+                raise WorkspaceResolutionError(
+                    "registered local project artifact path crosses a nested project boundary",
+                    diagnostics={"code": "local-project-boundary-invalid",
+                                 "path": "/".join(relative_parts[:index + 1])},
+                )
+            child_fd = os.open(component, directory_flags, dir_fd=parent_fd)
+            opened_directories.append(child_fd)
+            if not stat.S_ISDIR(os.fstat(child_fd).st_mode):
+                raise OSError("artifact parent is not a directory")
+            parent_fd = child_fd
+
+        leaf = relative_parts[-1]
+        descriptor = os.open(
+            leaf, os.O_RDONLY | nofollow_flag, dir_fd=parent_fd,
+        )
+        try:
+            before = os.fstat(descriptor)
+            if not stat.S_ISREG(before.st_mode):
+                raise OSError("artifact is not a regular file")
+            if before.st_size > max_bytes:
+                raise WorkspaceResolutionError(
+                    "registered local project artifact exceeds its read bound",
+                    diagnostics={"code": "local-project-file-too-large",
+                                 "max_bytes": max_bytes},
+                )
+            chunks = bytearray()
+            while len(chunks) <= max_bytes:
+                chunk = os.read(descriptor, min(64 * 1024, max_bytes + 1 - len(chunks)))
+                if not chunk:
+                    break
+                chunks.extend(chunk)
+            after = os.fstat(descriptor)
+            current = os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+            expected = (
+                before.st_dev, before.st_ino, before.st_size,
+                before.st_mtime_ns, before.st_ctime_ns,
+            )
+            if (len(chunks) > max_bytes
+                    or len(chunks) != before.st_size
+                    or (after.st_dev, after.st_ino, after.st_size,
+                        after.st_mtime_ns, after.st_ctime_ns) != expected
+                    or (current.st_dev, current.st_ino, current.st_size,
+                        current.st_mtime_ns, current.st_ctime_ns) != expected
+                    or not stat.S_ISREG(current.st_mode)):
+                raise WorkspaceResolutionError(
+                    "registered local project artifact changed during its read",
+                    diagnostics={"code": "local-project-file-raced",
+                                 "path": relative_path},
+                )
+            return bytes(chunks)
+        finally:
+            os.close(descriptor)
+    except WorkspaceResolutionError:
+        raise
+    except OSError as error:
+        code = "local-project-file-unavailable"
+        if error.errno == errno.ELOOP:
+            code = "local-project-file-symlink"
+        raise WorkspaceResolutionError(
+            "registered local project artifact could not be read safely",
+            diagnostics={"code": code, "path": relative_path,
+                         "error": type(error).__name__},
+        ) from None
+    finally:
+        for descriptor in reversed(opened_directories):
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
 
 
 def verify_registered_local_project(

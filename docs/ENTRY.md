@@ -407,15 +407,21 @@ that exact scope. Claim summaries include counts and truncation flags when
 claims are present, so the consumer can request full inspection when needed.
 
 Campaign evidence pointers and delivery reports can be published with the
-Environment checkpoint command. Evidence pointers bind a stable identity to a
-repository, full Git commit, and repository-relative artifact path, with an
-optional SHA-256. Delivery reports name repository branches, commits, and
-remote refs. Environment stores the supplied records in the immutable
-checkpoint with the authenticated principal and consumer that supplied them;
-the pointers and delivery statuses are recorded claims, not verification of
-the referenced artifact or remote state. A subsequent entry reconstructs the
-campaign projection from that checkpoint if the session snapshot was not
-updated before a process interruption.
+Environment checkpoint command. Git evidence binds a stable identity to a
+repository, full commit, and repository-relative artifact path, with an
+optional SHA-256. An explicitly registered non-Git project uses
+`version_control: "none"`, its stable `project_identity`, the selected
+whole-tree `content_digest`, a repository-relative artifact path, and a
+required artifact SHA-256; no Git commit is synthesized. Environment checks
+that the exact registered project is selected, its identity and tree digest
+still match, and the bounded artifact read is safe and content-matched before
+publishing the reference. Content changes and unsafe paths fail closed.
+Delivery reports name repository branches, commits, and remote refs.
+Environment stores the supplied records in the immutable checkpoint with the
+authenticated principal and consumer that supplied them; delivery statuses
+remain recorded claims, not verification of remote state. A subsequent entry
+reconstructs the campaign projection from that checkpoint if the session
+snapshot was not updated before a process interruption.
 
 The entry context exposes `actions.environmental_capability_projection.argv`
 for the newest transport-bounded page and

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -148,6 +149,165 @@ def test_local_project_rejects_symlink_escape_and_bounds_nested_project(tmp_path
     (nested / "README.md").write_text("nested change\n", encoding="utf-8")
     after = workspace.local_project_tree_facts(project)
     assert before["content_digest"] == after["content_digest"]
+
+
+def test_registered_local_project_file_read_rejects_symlink_paths_and_bounds_bytes(
+    tmp_path,
+):
+    project = _registered_project(tmp_path)
+    evidence = project / "evidence"
+    evidence.mkdir()
+    artifact = evidence / "receipt.json"
+    artifact.write_text('{"ok":true}\n', encoding="utf-8")
+    alias = evidence / "alias.json"
+    alias.symlink_to("receipt.json")
+    facts = workspace.verify_registered_local_project(
+        project, workspace_root=tmp_path,
+    )
+
+    with pytest.raises(workspace.WorkspaceResolutionError) as error:
+        workspace.read_registered_local_project_file(
+            project, "evidence/alias.json",
+        )
+    assert error.value.diagnostics["code"] == "local-project-file-symlink"
+    assert workspace.read_registered_local_project_file(
+        project, "evidence/receipt.json", max_bytes=64,
+    ) == b'{"ok":true}\n'
+    with pytest.raises(workspace.WorkspaceResolutionError) as oversized:
+        workspace.read_registered_local_project_file(
+            project, "evidence/receipt.json", max_bytes=4,
+        )
+    assert oversized.value.diagnostics["code"] == "local-project-file-too-large"
+    assert facts["project_identity"] == f"mncs.local-project:{project.name}"
+
+
+def _campaign_reference(project: Path, path: str) -> dict[str, str]:
+    facts = workspace.verify_registered_local_project(
+        project, repository=project.name, workspace_root=project.parent,
+    )
+    raw = (project / path).read_bytes()
+    return {
+        "identity": "ev_local_project_receipt",
+        "repository": project.name,
+        "version_control": "none",
+        "project_identity": facts["project_identity"],
+        "content_digest": facts["content_digest"],
+        "path": path,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+
+
+def test_campaign_checkpoint_persists_registered_non_git_evidence_without_commit(
+    tmp_path,
+):
+    project = _registered_project(tmp_path)
+    (project / "evidence").mkdir()
+    receipt = project / "evidence" / "receipt.json"
+    receipt.write_text('{"status":"verified"}\n', encoding="utf-8")
+    state = tmp_path / "environment-state"
+    code, entered = _run_cli(
+        state, project, "enter", "--consumer", "local-agent",
+        "--campaign-id", "cmp_local_project_campaign_evidence",
+    )
+    assert code == 0, entered
+    reference = _campaign_reference(project, "evidence/receipt.json")
+
+    code, checkpoint = _run_cli(
+        state, project, "checkpoint", entered["session_id"],
+        "--progress", "recorded registered non-Git campaign evidence",
+        "--campaign-base-checkpoint", "none",
+        "--campaign-evidence-json", json.dumps([reference]),
+    )
+    assert code == 0, checkpoint
+    persisted = checkpoint["campaign_state"]["evidence_delta"][0]
+    assert persisted == reference
+    assert "commit" not in persisted
+
+    code, campaign_state = _run_cli(
+        state, project, "campaign-state", entered["session_id"],
+    )
+    assert code == 0, campaign_state
+    assert campaign_state["evidence"] == [reference]
+
+
+def test_campaign_checkpoint_rejects_changed_non_git_project_content(tmp_path):
+    project = _registered_project(tmp_path)
+    (project / "evidence").mkdir()
+    receipt = project / "evidence" / "receipt.json"
+    receipt.write_text('{"status":"before"}\n', encoding="utf-8")
+    state = tmp_path / "environment-state"
+    code, entered = _run_cli(
+        state, project, "enter", "--consumer", "local-agent",
+        "--campaign-id", "cmp_local_project_changed_evidence",
+    )
+    assert code == 0, entered
+    reference = _campaign_reference(project, "evidence/receipt.json")
+    (project / "README.md").write_text("changed after selection\n", encoding="utf-8")
+
+    code, rejected = _run_cli(
+        state, project, "checkpoint", entered["session_id"],
+        "--progress", "reject stale non-Git campaign evidence",
+        "--campaign-base-checkpoint", "none",
+        "--campaign-evidence-json", json.dumps([reference]),
+    )
+    assert code != 0
+    assert "project-content-changed" in json.dumps(rejected)
+
+
+def test_campaign_checkpoint_rejects_non_git_artifact_digest_mismatch(tmp_path):
+    project = _registered_project(tmp_path)
+    evidence = project / "evidence"
+    evidence.mkdir()
+    (evidence / "receipt.json").write_text(
+        '{"status":"verified"}\n', encoding="utf-8",
+    )
+    state = tmp_path / "environment-state"
+    code, entered = _run_cli(
+        state, project, "enter", "--consumer", "local-agent",
+        "--campaign-id", "cmp_local_project_digest_mismatch",
+    )
+    assert code == 0, entered
+    reference = _campaign_reference(project, "evidence/receipt.json")
+    reference["sha256"] = "0" * 64
+
+    code, rejected = _run_cli(
+        state, project, "checkpoint", entered["session_id"],
+        "--progress", "reject a mismatched non-Git artifact digest",
+        "--campaign-base-checkpoint", "none",
+        "--campaign-evidence-json", json.dumps([reference]),
+    )
+    assert code != 0
+    assert "sha256-mismatch" in json.dumps(rejected)
+
+
+def test_campaign_checkpoint_rejects_non_git_evidence_symlink_escape(tmp_path):
+    project = _registered_project(tmp_path)
+    evidence = project / "evidence"
+    evidence.mkdir()
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"status":"outside"}\n', encoding="utf-8")
+    state = tmp_path / "environment-state"
+    code, entered = _run_cli(
+        state, project, "enter", "--consumer", "local-agent",
+        "--campaign-id", "cmp_local_project_symlink_evidence",
+    )
+    assert code == 0, entered
+    reference = {
+        **_campaign_reference(project, "README.md"),
+        "identity": "ev_local_project_escape",
+        "path": "evidence/escape.json",
+        "sha256": hashlib.sha256(outside.read_bytes()).hexdigest(),
+    }
+    (evidence / "escape.json").symlink_to(outside)
+
+    code, rejected = _run_cli(
+        state, project, "checkpoint", entered["session_id"],
+        "--progress", "reject non-Git campaign evidence symlink escape",
+        "--campaign-base-checkpoint", "none",
+        "--campaign-evidence-json", json.dumps([reference]),
+    )
+    assert code != 0
+    assert "project-symlink-escape" in json.dumps(rejected)
 
 
 def test_local_project_environment_claim_resume_projection_and_completion(tmp_path):

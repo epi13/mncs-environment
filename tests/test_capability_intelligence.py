@@ -641,6 +641,75 @@ def test_project_correlates_authentic_observation_and_preserves_uncertainty(tmp_
     ] == "captured-in-observation-record"
 
 
+def test_project_surfaces_registered_non_git_campaign_evidence_without_treating_it_as_observation(
+    tmp_path: Path,
+) -> None:
+    session, state = _session(tmp_path, [])
+    root = Path(session.snapshot["workspace"]["root"])
+    project = root / "mncs-alpine"
+    (project / ".mncs").mkdir(parents=True)
+    manifest = {
+        "schema_version": "mncs-family.repository-manifest/v0alpha1",
+        "repository": "mncs-alpine",
+        "revision": 1,
+        "environment_registration": {
+            "kind": "non-git-project",
+            "identity": "mncs.local-project:mncs-alpine",
+        },
+    }
+    (project / ".mncs" / "project.json").write_text(
+        json.dumps(manifest, sort_keys=True) + "\n", encoding="utf-8",
+    )
+    (project / "README.md").write_text("selected project\n", encoding="utf-8")
+    evidence_path = "evidence/bootstrap-receipt.json"
+    artifact = project / evidence_path
+    artifact.parent.mkdir(parents=True)
+    raw = b'{"identity":"ev_alpine_bootstrap_receipt"}\n'
+    artifact.write_bytes(raw)
+    facts = capability_intelligence.workspace_module.verify_registered_local_project(
+        project, repository="mncs-alpine", workspace_root=root,
+    )
+    reference = {
+        "identity": "ev_alpine_bootstrap_receipt",
+        "repository": "mncs-alpine",
+        "version_control": "none",
+        "project_identity": facts["project_identity"],
+        "content_digest": facts["content_digest"],
+        "path": evidence_path,
+        "sha256": hashlib.sha256(raw).hexdigest(),
+    }
+    state["evidence"] = [reference]
+    state["evidence_count"] = 1
+    session.snapshot["selected_checkouts"]["mncs-alpine"] = {
+        "repository": "mncs-alpine",
+        "path": str(project),
+        "version_control": "none",
+        "project_identity": facts["project_identity"],
+        "content_digest": facts["content_digest"],
+    }
+
+    result = capability_intelligence.project(session)
+
+    assert result["source"]["non_git_project_evidence_count"] == 1
+    assert result["source"]["non_git_project_evidence_verified_count"] == 1
+    assert result["source"]["non_git_project_evidence_references"] == [
+        {**reference, "verification": "verified"}
+    ]
+    assert result["status"] == "no-observations"
+    assert result["observation_count"] == 0
+    assert result["observations"] == []
+    assert result["pressure_hypothesis_count"] == 0
+    assert result["improvement_relation_count"] == 0
+    assert result["source"]["observation_records_considered"] == 0
+
+    (project / "README.md").write_text("project changed\n", encoding="utf-8")
+    changed = capability_intelligence.project(session)
+    assert changed["source"]["non_git_project_evidence_verified_count"] == 0
+    assert changed["source"]["non_git_project_evidence_references"][0][
+        "verification"
+    ] == "project-content-changed"
+
+
 def test_invalid_observation_diagnostic_names_missing_context_fields(tmp_path: Path) -> None:
     report = _observation(
         "ev_environment_missing_observation_context",

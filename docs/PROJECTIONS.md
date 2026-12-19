@@ -1056,6 +1056,16 @@ verification. This distinguishes a pointer-provenance mismatch from other
 observation contract failures without treating either identity as authoritative
 over the other.
 
+Explicitly registered non-Git project references remain opaque campaign
+evidence. The projection lists a bounded sample under
+`source.non_git_project_evidence_references` and reports the total and verified
+counts. It rechecks the selected project's registration identity, current
+whole-tree digest, safe artifact path, and artifact SHA-256. A changed or
+unselected project remains visible with its verification status. These
+references do not enter observation, recurrence, pressure, or improvement
+analysis unless an owning system defines and verifies a separate record
+contract.
+
 An observation relates the recorded operation to its originating campaign,
 session, work intent, and affected subsystem. Its separate `recording_context`
 preserves the campaign, session, and consumer that captured the observation;

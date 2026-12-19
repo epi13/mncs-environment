@@ -221,12 +221,17 @@ CONTINUATION_MAX_CAMPAIGN_EVIDENCE = 32
 CAMPAIGN_DELIVERY_REPOSITORIES_MAX = 16
 CAMPAIGN_STATE_INPUT_MAX_BYTES = 48 * 1024
 CAMPAIGN_STATE_READ_MAX_BYTES = 56 * 1024
+MAX_CAMPAIGN_PROJECT_EVIDENCE_FILE_BYTES = 64 * 1024
 CAMPAIGN_REPOSITORY_REF_TRANSITIONS_MAX = 16
 MAX_PRESERVED_CAMPAIGN_EVIDENCE_FILES = 32
 MAX_PRESERVED_CAMPAIGN_EVIDENCE_FILE_BYTES = 1024 * 1024
 MAX_PRESERVED_CAMPAIGN_EVIDENCE_TOTAL_BYTES = 8 * 1024 * 1024
 
 _CAMPAIGN_REPOSITORY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$")
+_LOCAL_PROJECT_IDENTITY_PATTERN = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9:._/-]{0,255}$"
+)
+_LOCAL_PROJECT_CONTENT_DIGEST_PATTERN = re.compile(r"^sha256:[0-9a-fA-F]{64}$")
 _CAMPAIGN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$")
 _GIT_OBJECT_ID_PATTERN = re.compile(r"^(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$")
 _SHA256_PATTERN = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -585,10 +590,11 @@ def normalize_campaign_evidence(
 ) -> list[dict[str, str]]:
     """Validate durable evidence pointers without treating them as verified.
 
-    Each pointer names immutable source bytes by repository, full commit, and
-    repository-relative path. Environment records who supplied the pointer;
-    the owning system remains responsible for validating the referenced
-    artifact itself.
+    Git pointers retain their repository, full commit, and repository-relative
+    path form. Explicitly registered non-Git projects use their stable project
+    identity, observed whole-tree digest, repository-relative path, and the
+    artifact's SHA-256. Environment records who supplied the pointer and
+    checks non-Git pointers against the selected project before publication.
     """
     if not isinstance(value, list) or len(value) > CAMPAIGN_EVIDENCE_MAX:
         raise ValueError(
@@ -599,11 +605,24 @@ def normalize_campaign_evidence(
     for item in value:
         if not isinstance(item, dict):
             raise ValueError("campaign evidence references must be objects")
-        allowed = {"identity", "repository", "commit", "path", "sha256"}
-        if set(item) - allowed or not {"identity", "repository", "commit", "path"} <= set(item):
-            raise ValueError(
-                "campaign evidence references require identity, repository, commit, and path"
-            )
+        non_git = item.get("version_control") == "none"
+        if non_git:
+            allowed = {
+                "identity", "repository", "version_control",
+                "project_identity", "content_digest", "path", "sha256",
+            }
+            if set(item) - allowed or not allowed <= set(item):
+                raise ValueError(
+                    "non-Git campaign evidence requires identity, repository, "
+                    "version_control, project_identity, content_digest, path, and sha256"
+                )
+        else:
+            allowed = {"identity", "repository", "commit", "path", "sha256"}
+            if (set(item) - allowed
+                    or not {"identity", "repository", "commit", "path"} <= set(item)):
+                raise ValueError(
+                    "Git campaign evidence requires identity, repository, commit, and path"
+                )
         identity = _campaign_text(item["identity"], "evidence identity", 160)
         if not _CAMPAIGN_ID_PATTERN.fullmatch(identity):
             raise ValueError("campaign evidence identity contains unsupported characters")
@@ -613,7 +632,6 @@ def normalize_campaign_evidence(
         repository = _campaign_text(item["repository"], "evidence repository", 120)
         if not _CAMPAIGN_REPOSITORY_PATTERN.fullmatch(repository):
             raise ValueError("campaign evidence repository identity is invalid")
-        commit = _campaign_commit(item["commit"], "evidence commit")
         path = _campaign_text(item["path"], "evidence path", 512)
         parts = path.split("/")
         pure_path = PurePosixPath(path)
@@ -622,28 +640,190 @@ def normalize_campaign_evidence(
             raise ValueError("campaign evidence path must be a normalized repository-relative path")
         if (require_environmental_observation_sha256
                 and repository == "mncs-environment"
+                and not non_git
                 and path.startswith("evidence/environmental-capability/")
                 and path.endswith(".json") and "sha256" not in item):
             raise ValueError(
                 "environmental-capability observation references require sha256"
             )
-        record = {
-            "identity": identity,
-            "repository": repository,
-            "commit": str(commit),
-            "path": path,
-        }
-        if "sha256" in item:
+        if non_git:
+            project_identity = _campaign_text(
+                item["project_identity"], "evidence project identity", 256,
+            )
+            if not _LOCAL_PROJECT_IDENTITY_PATTERN.fullmatch(project_identity):
+                raise ValueError("campaign evidence project identity is invalid")
+            content_digest = item["content_digest"]
+            if (not isinstance(content_digest, str)
+                    or not _LOCAL_PROJECT_CONTENT_DIGEST_PATTERN.fullmatch(
+                        content_digest,
+                    )):
+                raise ValueError(
+                    "non-Git campaign evidence content_digest must be sha256:<64 hex>"
+                )
             digest = item["sha256"]
             if not isinstance(digest, str) or not _SHA256_PATTERN.fullmatch(digest):
-                raise ValueError("campaign evidence sha256 must contain 64 hexadecimal characters")
-            record["sha256"] = digest.lower()
+                raise ValueError(
+                    "non-Git campaign evidence sha256 must contain 64 hexadecimal characters"
+                )
+            record = {
+                "identity": identity,
+                "repository": repository,
+                "version_control": "none",
+                "project_identity": project_identity,
+                "content_digest": content_digest.lower(),
+                "path": path,
+                "sha256": digest.lower(),
+            }
+        else:
+            commit = _campaign_commit(item["commit"], "evidence commit")
+            record = {
+                "identity": identity,
+                "repository": repository,
+                "commit": str(commit),
+                "path": path,
+            }
+            if "sha256" in item:
+                digest = item["sha256"]
+                if not isinstance(digest, str) or not _SHA256_PATTERN.fullmatch(digest):
+                    raise ValueError(
+                        "campaign evidence sha256 must contain 64 hexadecimal characters"
+                    )
+                record["sha256"] = digest.lower()
         normalized.append(record)
     encoded = json.dumps(normalized, ensure_ascii=False, sort_keys=True,
                          separators=(",", ":")).encode("utf-8")
     if len(encoded) > CAMPAIGN_STATE_INPUT_MAX_BYTES:
         raise ValueError("campaign evidence exceeds the bounded publication size")
     return normalized
+
+
+def verify_registered_project_campaign_evidence(
+    session: Any, references: list[dict[str, str]],
+) -> dict[str, str]:
+    """Verify non-Git campaign references against this session's selected project."""
+    project_references = [
+        reference for reference in references
+        if reference.get("version_control") == "none"
+    ]
+    if not project_references:
+        return {}
+    snapshot = getattr(session, "snapshot", {})
+    workspace = snapshot.get("workspace") if isinstance(snapshot, dict) else None
+    raw_root = workspace.get("root") if isinstance(workspace, dict) else None
+    selected_checkouts = (
+        snapshot.get("selected_checkouts")
+        if isinstance(snapshot, dict) else None
+    )
+    if (not isinstance(raw_root, str) or not raw_root
+            or not isinstance(selected_checkouts, dict)):
+        return {item["identity"]: "workspace-or-selection-unavailable"
+                for item in project_references}
+
+    grouped: dict[tuple[str, str, str], list[dict[str, str]]] = {}
+    for reference in project_references:
+        key = (
+            reference["repository"], reference["project_identity"],
+            reference["content_digest"],
+        )
+        grouped.setdefault(key, []).append(reference)
+
+    results: dict[str, str] = {}
+    root = Path(raw_root)
+    for (repository, project_identity, content_digest), group in grouped.items():
+        selected = selected_checkouts.get(repository)
+        if (not isinstance(selected, dict)
+                or selected.get("repository") != repository
+                or selected.get("version_control") != "none"
+                or not isinstance(selected.get("path"), str)):
+            for reference in group:
+                results[reference["identity"]] = "outside-selected-session"
+            continue
+        if selected.get("project_identity") != project_identity:
+            for reference in group:
+                results[reference["identity"]] = "project-identity-mismatch"
+            continue
+        if selected.get("content_digest") != content_digest:
+            for reference in group:
+                results[reference["identity"]] = "project-content-changed"
+            continue
+
+        project_path = root / repository
+        try:
+            selected_path = Path(selected["path"]).expanduser()
+            selected_absolute = Path(os.path.abspath(selected_path))
+            selected_resolved = selected_absolute.resolve(strict=True)
+            expected_absolute = Path(os.path.abspath(project_path))
+            expected_resolved = expected_absolute.resolve(strict=True)
+        except OSError:
+            selected_resolved = None
+            expected_resolved = None
+            selected_absolute = None
+            expected_absolute = None
+        if (selected_absolute != selected_resolved
+                or expected_absolute != expected_resolved
+                or selected_resolved != expected_resolved):
+            for reference in group:
+                results[reference["identity"]] = "outside-selected-session"
+            continue
+        try:
+            workspace_module.verify_registered_local_project(
+                project_path,
+                repository=repository,
+                workspace_root=root,
+                expected_project_identity=project_identity,
+                expected_content_digest=content_digest,
+            )
+        except workspace_module.WorkspaceResolutionError as error:
+            code = str(error.diagnostics.get("code", ""))
+            status = {
+                "local-project-identity-changed": "project-identity-mismatch",
+                "local-project-content-changed": "project-content-changed",
+                "local-project-symlink-escape": "project-symlink-escape",
+            }.get(code, "project-unavailable")
+            for reference in group:
+                results[reference["identity"]] = status
+            continue
+
+        for reference in group:
+            try:
+                raw = workspace_module.read_registered_local_project_file(
+                    project_path,
+                    reference["path"],
+                    max_bytes=MAX_CAMPAIGN_PROJECT_EVIDENCE_FILE_BYTES,
+                )
+            except workspace_module.WorkspaceResolutionError as error:
+                code = str(error.diagnostics.get("code", ""))
+                results[reference["identity"]] = {
+                    "local-project-file-path-invalid": "project-path-invalid",
+                    "local-project-file-symlink": "project-file-symlink",
+                    "local-project-file-raced": "project-file-raced",
+                    "local-project-file-too-large": "project-file-too-large",
+                }.get(code, "project-file-unavailable")
+                continue
+            if hashlib.sha256(raw).hexdigest() != reference["sha256"]:
+                results[reference["identity"]] = "sha256-mismatch"
+            else:
+                results[reference["identity"]] = "verified"
+
+        try:
+            workspace_module.verify_registered_local_project(
+                project_path,
+                repository=repository,
+                workspace_root=root,
+                expected_project_identity=project_identity,
+                expected_content_digest=content_digest,
+            )
+        except workspace_module.WorkspaceResolutionError as error:
+            code = str(error.diagnostics.get("code", ""))
+            status = {
+                "local-project-identity-changed": "project-identity-mismatch",
+                "local-project-content-changed": "project-changed-during-read",
+                "local-project-symlink-escape": "project-symlink-escape",
+            }.get(code, "project-changed-during-read")
+            for reference in group:
+                if results.get(reference["identity"]) == "verified":
+                    results[reference["identity"]] = status
+    return results
 
 
 def _append_campaign_evidence(
@@ -10363,6 +10543,26 @@ class Session:
                         self, campaign_evidence_delta_value or [],
                     )
                 )
+                project_evidence_statuses = (
+                    verify_registered_project_campaign_evidence(
+                        self, campaign_evidence_delta_value or [],
+                    )
+                )
+                rejected_project_evidence = next(
+                    (
+                        (evidence_identity, status)
+                        for evidence_identity, status
+                        in project_evidence_statuses.items()
+                        if status != "verified"
+                    ),
+                    None,
+                )
+                if rejected_project_evidence is not None:
+                    evidence_identity, status = rejected_project_evidence
+                    raise ValueError(
+                        "campaign non-Git evidence preflight rejected "
+                        f"{evidence_identity}: {status}"
+                    )
             if normalized_delivery is not None:
                 campaign_delivery_value = normalized_delivery
             evidence_ids = {item["identity"] for item in campaign_evidence_history_value}
