@@ -9446,6 +9446,8 @@ class SessionTests(unittest.TestCase):
             language_checkout = root / "mncs-language" / ".worktrees" / "campaign"
             (language_checkout / "Cargo.toml").parent.mkdir(parents=True)
             (language_checkout / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            language_library = language_checkout / "library"
+            language_library.mkdir()
             binary = language_checkout / "target" / "release" / "mncs"
             embed = binary.parent / "libmncs_embed.so"
             embed.parent.mkdir(parents=True)
@@ -9471,7 +9473,76 @@ class SessionTests(unittest.TestCase):
             self.assertEqual(selected["MNCS_LANGUAGE_ROOT"], str(language_checkout.resolve()))
             self.assertEqual(selected["MNCS_BIN"], str(binary.resolve()))
             self.assertEqual(selected["MNCS_EMBED_LIB"], str(embed.resolve()))
+            self.assertEqual(selected["MNCS_LIBRARY_ROOT"], str(language_library.resolve()))
             self.assertNotIn("MNCS_STORE_ROOT", selected)
+
+    def test_invocation_environment_prefers_verified_selected_stdlib(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "workspace"
+            language_checkout = root / "mncs-language" / ".worktrees" / "campaign"
+            (language_checkout / "Cargo.toml").parent.mkdir(parents=True)
+            (language_checkout / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            language_library = language_checkout / "library"
+            language_library.mkdir()
+            binary = language_checkout / "target" / "release" / "mncs"
+            embed = binary.parent / "libmncs_embed.so"
+            embed.parent.mkdir(parents=True)
+            binary.write_bytes(b"selected compiler")
+            binary.chmod(0o755)
+            embed.write_bytes(b"selected embed library")
+
+            stdlib_checkout = CapabilityTests._git_checkout(
+                root / "mncs-stdlib", "mncs-stdlib", {"contracts": {}},
+            )
+            stdlib_library = stdlib_checkout / "library"
+            (stdlib_library / "std").mkdir(parents=True)
+            (stdlib_library / "std" / "sha256.mncs").write_text(
+                "module sha256\n", encoding="utf-8",
+            )
+            subprocess.run(
+                ["git", "-C", str(stdlib_checkout), "add", "library"], check=True,
+            )
+            subprocess.run([
+                "git", "-C", str(stdlib_checkout), "-c", "user.name=Environment Test",
+                "-c", "user.email=environment-test@example.invalid", "commit", "-qm",
+                "add selected library",
+            ], check=True)
+            stdlib_head = subprocess.run(
+                ["git", "-C", str(stdlib_checkout), "rev-parse", "HEAD"],
+                check=True, capture_output=True, text=True,
+            ).stdout.strip()
+
+            session = sessions.Session.__new__(sessions.Session)
+            session.store = mock.Mock(state_dir=root / "state")
+            session.snapshot = {
+                "workspace": {"root": str(root)},
+                "selected_checkouts": {
+                    "mncs-language": {
+                        "path": str(language_checkout), "head": "language-revision",
+                    },
+                    "mncs-stdlib": {
+                        "path": str(stdlib_checkout), "branch": "main", "head": stdlib_head,
+                    },
+                },
+                "toolchain": {
+                    "checkout": str(language_checkout), "revision": "language-revision",
+                    "binary": str(binary), "status": "available",
+                },
+            }
+
+            selected = session._selected_runtime_environment({})
+
+            self.assertEqual(selected["MNCS_STDLIB_ROOT"], str(stdlib_checkout.resolve()))
+            self.assertEqual(selected["MNCS_LIBRARY_ROOT"], str(stdlib_library.resolve()))
+
+            session.snapshot["selected_checkouts"]["mncs-stdlib"] = {
+                "path": str(root / "unregistered-stdlib"),
+                "branch": "main",
+                "head": stdlib_head,
+            }
+            fallback = session._selected_runtime_environment({})
+            self.assertNotIn("MNCS_STDLIB_ROOT", fallback)
+            self.assertEqual(fallback["MNCS_LIBRARY_ROOT"], str(language_library.resolve()))
 
     def test_language_toolchain_selection_tracks_newly_composed_checkout(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
