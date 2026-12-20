@@ -5554,6 +5554,7 @@ class Session:
             facts = {
                 "repository": repository,
                 "path": str(resolved_checkout),
+                "repository_root_path": checkout_facts["repository_root"],
                 "branch": observed.branch,
                 "head": observed.head,
                 "clean": not bool(observed.dirty),
@@ -6634,6 +6635,44 @@ class Session:
         if library.is_dir() and not library.is_symlink():
             contextual["MNCS_LIBRARY_ROOT"] = str(library.resolve())
 
+        stdlib = selected_checkouts.get("mncs-stdlib")
+        if isinstance(stdlib, dict) and isinstance(workspace_root, str) and workspace_root:
+            stdlib_value = stdlib.get("path")
+            if isinstance(stdlib_value, str) and stdlib_value:
+                stdlib_checkout = Path(stdlib_value)
+                if not stdlib_checkout.is_absolute():
+                    stdlib_checkout = Path(workspace_root) / stdlib_checkout
+                expected_branch = stdlib.get("branch")
+                expected_head = stdlib.get("head")
+                try:
+                    verified_stdlib = workspace_module.verify_registered_checkout(
+                        stdlib_checkout,
+                        repository="mncs-stdlib",
+                        workspace_root=workspace_root,
+                        expected_branch=(
+                            expected_branch if isinstance(expected_branch, str) else None
+                        ),
+                        expected_head=(
+                            expected_head if isinstance(expected_head, str) else None
+                        ),
+                    )
+                    stdlib_root = Path(verified_stdlib["path"])
+                    stdlib_library = stdlib_root / "library"
+                    if stdlib_library.is_symlink() or not stdlib_library.is_dir():
+                        raise ValueError("selected stdlib library is unavailable")
+                    stdlib_library_root = stdlib_library.resolve(strict=True)
+                    stdlib_library_root.relative_to(stdlib_root)
+                except (
+                    OSError,
+                    RuntimeError,
+                    ValueError,
+                    workspace_module.WorkspaceResolutionError,
+                ):
+                    pass
+                else:
+                    contextual["MNCS_STDLIB_ROOT"] = str(stdlib_root)
+                    contextual["MNCS_LIBRARY_ROOT"] = str(stdlib_library_root)
+
         if selected_checkouts.get("mncs-store"):
             provider = store_provider_from_environment({
                 "workspace": self.snapshot.get("workspace", {}),
@@ -7490,6 +7529,9 @@ class Session:
                     invocation_env = dict(env or {})
                     invocation_env.update(self._selected_runtime_environment(binding))
                     invocation_env["MNCS_ENV_SESSION_ARTIFACT_DIR"] = str(artifact_workspace.path)
+                    invocation_env["MNCS_PROVIDER_CACHE"] = str(
+                        Path(artifact_workspace.path) / "provider-cache"
+                    )
                     invocation_env.update(input_workspace.environment())
                     parent_request_id = os.environ.get("MNCS_ENV_RPC_REQUEST_ID")
                     if (not isinstance(parent_request_id, str)

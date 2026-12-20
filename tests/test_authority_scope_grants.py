@@ -539,6 +539,9 @@ def test_owner_grant_admits_exact_registered_worktree_outside_campaign_workspace
         composition = session._compose_authorized_scope_checkouts()
         assert composition["status"] == "ready"
         assert "mncs-control-mcp" in session.snapshot["workspace"]["selection"]
+        selected = session.snapshot["selected_checkouts"]["mncs-control-mcp"]
+        assert selected["path"] == str(checkout.resolve())
+        assert selected["repository_root_path"] == str(repository_root.resolve())
         session._save()
         session_id = session.session_id
         session.close()
@@ -568,6 +571,7 @@ def test_owner_grant_admits_exact_registered_worktree_outside_campaign_workspace
             )
             selected = resumed.snapshot["selected_checkouts"]["mncs-control-mcp"]
             assert selected["path"] == str(checkout.resolve())
+            assert selected["repository_root_path"] == str(repository_root.resolve())
             assert not selected.get("missing", False)
             assert resumed.release_claim(
                 "mncs-control-mcp",

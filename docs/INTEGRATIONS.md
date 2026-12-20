@@ -20,6 +20,12 @@ resolves each against the selected checkout closure, passes those paths to the
 test process, and retains the read-only checkout provenance. Missing or
 unsafe toolchain declarations leave that test capability unavailable.
 
+Provider invocations receive the selected Language compiler and embed paths.
+When `mncs-stdlib` is selected, Environment revalidates its registered checkout
+and revision before exporting `MNCS_STDLIB_ROOT` and its `library` directory as
+`MNCS_LIBRARY_ROOT`. If no valid Stdlib checkout is selected, the existing
+selected Language `library` path remains the fallback.
+
 Definitions may compose read-only JSON status capabilities and mutating
 reconciliation capabilities using the [entry contract](ENTRY.md). Environment
 verifies the declared provider schema and readiness fields; the provider owns
