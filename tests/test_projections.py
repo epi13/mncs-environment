@@ -1101,6 +1101,30 @@ class SemanticWhyInterpretationTests(unittest.TestCase):
                 projection_id="fixture:overview")
 
 
+class RepositoryBranchFactTests(unittest.TestCase):
+    def branch_fact(self, *, version_control, branch):
+        state = SimpleNamespace(
+            version_control=version_control, branch=branch, head=None,
+            dirty=False, dirty_files=[])
+        session = SimpleNamespace(
+            session_id="fixture-session",
+            store=SimpleNamespace(read_claims=lambda: []),
+        )
+        with mock.patch.object(projections_module.workspace_module,
+                               "inspect_repo", return_value=state):
+            return projections_module.repo_facts(
+                session, "mncs-alpine", Path("/fixture/mncs-alpine"), [])
+
+    def test_non_git_project_branch_is_not_applicable(self):
+        facts = self.branch_fact(version_control="none", branch=None)
+        self.assertEqual(facts["branch"],
+                         projections_module.BRANCH_NOT_APPLICABLE)
+
+    def test_missing_git_branch_remains_unknown(self):
+        facts = self.branch_fact(version_control="git", branch=None)
+        self.assertEqual(facts["branch"], projections_module.BRANCH_UNKNOWN)
+
+
 class ClassifyOutputTests(unittest.TestCase):
     def test_baseline_less_occupied_target_is_protected(self):
         with tempfile.TemporaryDirectory() as directory:

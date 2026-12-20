@@ -74,6 +74,7 @@ REPO_UNKNOWN = 3
 BRANCH_MAINLINE = 0
 BRANCH_FOREIGN = 1
 BRANCH_UNKNOWN = 2
+BRANCH_NOT_APPLICABLE = 3
 CLAIM_NONE = 0
 CLAIM_SELF = 1
 CLAIM_FOREIGN = 2
@@ -523,7 +524,9 @@ def repo_facts(session, repository: str, checkout: Path,
         return {"repo": REPO_UNKNOWN, "branch": BRANCH_UNKNOWN,
                 "head": None, "dirty_files": None}
     branch = getattr(state, "branch", None)
-    if branch in ("main", "master"):
+    if getattr(state, "version_control", "git") == "none":
+        branch_code = BRANCH_NOT_APPLICABLE
+    elif branch in ("main", "master"):
         branch_code = BRANCH_MAINLINE
     elif branch:
         branch_code = BRANCH_FOREIGN
