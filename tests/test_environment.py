@@ -326,6 +326,49 @@ class AuthorityTests(unittest.TestCase):
         )
         self.assertEqual(facts["mncs-atlas"]["path"], checkout)
 
+    def test_scope_granted_worktree_keeps_root_without_workspace_root_row(self) -> None:
+        root = "/workspace/mncs-platform"
+        checkout = root + "/.worktrees/proposal"
+        snapshot = {
+            "workspace": {"repositories": [{
+                "name": "mncs-language",
+                "path": "/workspace/mncs-language",
+                "branch": "main",
+                "manifest_repository": "mncs-language",
+            }]},
+            "selected_checkouts": {"mncs-platform": {
+                "repository": "mncs-platform",
+                "path": checkout,
+                "repository_root_path": root,
+                "branch": "campaign/proposal",
+                "checkout_identity": "checkout:platform-proposal",
+                "git_common_directory_identity": "git-common:platform",
+                "manifest_identity": "manifest:platform-v5",
+            }},
+        }
+
+        facts = authority.repository_facts_for_snapshot(snapshot)
+        scope = {
+            "kind": "worktree",
+            "checkout": checkout,
+            "branch": "campaign/proposal",
+            "checkout_identity": "checkout:platform-proposal",
+            "git_common_directory_identity": "git-common:platform",
+            "manifest_identity": "manifest:platform-v5",
+        }
+        verdict = authority.evaluate(
+            context_for(writable=["mncs-platform"]), action="write",
+            target=checkout, session_id="ses_platform_proposal",
+            claims={}, repo_facts=facts, scope=scope,
+        )
+
+        self.assertEqual(facts["mncs-platform"]["repository_root_path"], root)
+        self.assertEqual(verdict["verdict"], "allow", verdict)
+        self.assertEqual(
+            verdict["eligibility_basis"],
+            authority.PROPOSAL_WORKTREE_ELIGIBILITY,
+        )
+
     def test_repository_claim_is_coordination_only_for_isolated_proposal(self) -> None:
         checkout = "/workspace/mncs-atlas/.worktrees/proposal"
         target = checkout + "/src/new.mn"

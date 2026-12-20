@@ -5554,6 +5554,7 @@ class Session:
             facts = {
                 "repository": repository,
                 "path": str(resolved_checkout),
+                "repository_root_path": checkout_facts["repository_root"],
                 "branch": observed.branch,
                 "head": observed.head,
                 "clean": not bool(observed.dirty),
