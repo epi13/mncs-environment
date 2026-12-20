@@ -51,6 +51,17 @@ capabilities are marked inapplicable when their declaration requires Git.
 Merge, publish, delete, and retirement remain unavailable for non-Git work.
 Provider source changes detected during a local read invocation produce a
 `stale-provider-source` result and trigger Environment revalidation.
+Ambient repository observation reuses the same bounded tree digest for local
+projects. A content change emits `repository.content_changed` with the stable
+project identity and before/after content digests, which invalidates the
+declared coherence passes without creating branch or commit facts.
+Moving a registered project preserves its project identity and content digest
+while changing its checkout identity; Environment emits
+`repository.checkout_changed` and revalidates the selected directory.
+If the selected local directory disappears, changes registration identity, or
+cannot be safely observed, Environment records `repository.unavailable`, keeps
+the last verified catalogue as historical state, and marks the coherence pass
+for full reconciliation.
 
 `--state-dir` chooses persistence, defaulting to
 `~/.local/share/mncs-environment`. Store is canonical; `--persistence file`

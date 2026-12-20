@@ -137,8 +137,148 @@ def _load_catalogue(session, prior: dict, owner: str, expected_directory: Path) 
     return value
 
 
+def _selected_checkout_record(session, checkout: Path) -> dict | None:
+    snapshot = getattr(session, "snapshot", None)
+    if not isinstance(snapshot, dict):
+        return None
+    workspace = snapshot.get("workspace")
+    workspace_root_value = workspace.get("root") if isinstance(workspace, dict) else None
+    workspace_root = (Path(workspace_root_value)
+                      if isinstance(workspace_root_value, str) else None)
+    selected = snapshot.get("selected_checkouts")
+    if not isinstance(selected, dict):
+        return None
+    for record in selected.values():
+        if not isinstance(record, dict) or not isinstance(record.get("path"), str):
+            continue
+        path = Path(record["path"])
+        if not path.is_absolute() and workspace_root is not None:
+            path = workspace_root / path
+        if path.resolve() == checkout:
+            return record
+    return None
+
+
+def _prior_is_local_project(session, prior: dict | None) -> bool:
+    if not isinstance(prior, dict):
+        return False
+    expected = session.state_dir / "sessions" / session.session_id / "observation-catalogues"
+    try:
+        old = _load_catalogue(session, prior, REPOSITORY_CATALOGUE_OWNER, expected)
+    except (OSError, TypeError, ValueError, KeyError):
+        return False
+    return old.get("version_control") == "none"
+
+
+def _observe_local_project(session, checkout: Path,
+                           prior: dict | None) -> tuple[dict, list[dict], dict]:
+    """Observe one explicitly registered project without inventing Git state.
+
+    The workspace owner already implements the bounded, symlink-safe tree
+    identity used by local-project admission and claims. Reuse that identity
+    here so ambient change detection has the same content boundary.
+    """
+    old = None
+    if prior:
+        expected = session.state_dir / "sessions" / session.session_id / "observation-catalogues"
+        old = _load_catalogue(session, prior, REPOSITORY_CATALOGUE_OWNER, expected)
+        if (digest_hex(old, length=64) != prior["identity"]
+                or old.get("version_control") != "none"
+                or not isinstance(old.get("material"), dict)):
+            raise ValueError("corrupt or misbound local-project catalogue")
+
+    snapshot = getattr(session, "snapshot", None)
+    workspace = snapshot.get("workspace") if isinstance(snapshot, dict) else None
+    workspace_root_value = workspace.get("root") if isinstance(workspace, dict) else None
+    workspace_root = (Path(workspace_root_value)
+                      if isinstance(workspace_root_value, str)
+                      else checkout.parent)
+    selected_record = _selected_checkout_record(session, checkout)
+    previous_material = old.get("material", {}) if old else {}
+    expected_identity = previous_material.get("project_identity")
+    selected_identity = (selected_record.get("project_identity")
+                         if isinstance(selected_record, dict) else None)
+    if (isinstance(expected_identity, str)
+            and isinstance(selected_identity, str)
+            and expected_identity != selected_identity):
+        raise ValueError("local-project catalogue conflicts with selected identity")
+    if not isinstance(expected_identity, str) and isinstance(selected_identity, str):
+        expected_identity = selected_identity
+    facts = workspace_module.verify_registered_local_project(
+        checkout,
+        workspace_root=workspace_root,
+        expected_project_identity=(expected_identity
+                                   if isinstance(expected_identity, str) else None),
+    )
+    selected_manifest_identity = (
+        selected_record.get("manifest_identity")
+        if isinstance(selected_record, dict) else None
+    )
+    if (isinstance(selected_manifest_identity, str)
+            and selected_manifest_identity != facts["manifest_identity"]):
+        raise ValueError("local-project manifest identity conflicts with selection")
+    material = {
+        "version_control": "none",
+        "manifest_identity": facts["manifest_identity"],
+        "project_identity": facts["project_identity"],
+        "checkout_identity": facts["checkout_identity"],
+        "content_digest": facts["content_digest"],
+        "content_file_count": facts["content_file_count"],
+        "content_byte_count": facts["content_byte_count"],
+        "content_entry_count": facts["content_entry_count"],
+    }
+    events = []
+    if old and old.get("checkout") != str(checkout):
+        events.append({
+            "kind": "repository.checkout_changed",
+            "project_identity": facts["project_identity"],
+            "previous_checkout": old.get("checkout"),
+            "checkout": str(checkout),
+            "previous_checkout_identity": previous_material.get("checkout_identity"),
+            "checkout_identity": facts["checkout_identity"],
+        })
+    if (old and material.get("content_digest")
+            != previous_material.get("content_digest")):
+        events.append({
+            "kind": "repository.content_changed",
+            "checkout": str(checkout),
+            "project_identity": facts["project_identity"],
+            "previous_content_digest": previous_material.get("content_digest"),
+            "content_digest": facts["content_digest"],
+        })
+    payload = {
+        "schema_version": CATALOGUE_SCHEMA,
+        "checkout": str(checkout),
+        "version_control": "none",
+        "material": material,
+    }
+    catalogue = (
+        prior if old and material == previous_material
+        else _catalogue(session, payload, REPOSITORY_CATALOGUE_OWNER)
+    )
+    return catalogue, events, {
+        "metadata_paths": facts["content_entry_count"],
+        # Local identity is content-addressed, so every pass rehashes the
+        # bounded tree instead of trusting timestamps or fabricated revisions.
+        "enumerated": True,
+    }
+
+
 def observe_repository(session, checkout: Path, prior: dict | None) -> tuple[dict, list[dict], dict]:
     checkout = checkout.resolve()
+    git_marker = checkout / ".git"
+    selected = _selected_checkout_record(session, checkout)
+    selected_local_project = (
+        isinstance(selected, dict) and selected.get("version_control") == "none"
+    )
+    registered_local_project = (
+        not git_marker.exists() and not git_marker.is_symlink()
+        and workspace_module.local_project_registration(checkout) is not None
+    )
+    if not git_marker.exists() and not git_marker.is_symlink() and (
+            selected_local_project or registered_local_project
+            or _prior_is_local_project(session, prior)):
+        return _observe_local_project(session, checkout, prior)
     old = None
     if prior:
         expected = session.state_dir / "sessions" / session.session_id / "observation-catalogues"

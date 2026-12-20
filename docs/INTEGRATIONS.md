@@ -25,6 +25,18 @@ reconciliation capabilities using the [entry contract](ENTRY.md). Environment
 verifies the declared provider schema and readiness fields; the provider owns
 startup, process identity, duplicate suppression, and recovery semantics.
 
+Ambient observation accepts explicitly registered non-Git projects through
+the workspace owner's bounded local-tree identity. It records project and
+content identities, emits `repository.content_changed` on a verified content
+advance, and routes that event through the declared coherence passes. It does
+not invoke Git or synthesize branch, revision, or publication state for those
+projects. A missing, renamed, or unsafe selected directory emits
+`repository.unavailable` and preserves the last verified catalogue as stale
+history until a fresh selected checkout can be verified. When the same
+registered project is selected at a new path, Environment emits
+`repository.checkout_changed` while preserving its project and content
+identities.
+
 The vertical proof invokes Atlas's real context capability. Test invokes
 `mncs.test-result/1` through its selected provider; VM-suitable tests use the
 direct `mncs-compiler` artifact producer and selected `mncs-vm` runtime, while

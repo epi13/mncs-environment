@@ -1568,8 +1568,25 @@ def _observe(session, prior: dict) -> tuple[dict, list[dict], bool, dict]:
             known = False
             metrics["errors"].append({"repository": name, "reason": str(error)[:200]})
             # A missing/corrupt derived catalogue is recoverable, never trusted.
-            current, _, counts = observations.observe_repository(session, path, None)
+            try:
+                current, _, counts = observations.observe_repository(session, path, None)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as recovery_error:
+                previous = prior.get("repositories", {}).get(name)
+                if isinstance(previous, dict):
+                    repositories[name] = previous
+                diagnostics = getattr(recovery_error, "diagnostics", {})
+                reason_code = diagnostics.get("code") if isinstance(diagnostics, dict) else None
+                events.append({
+                    "kind": "repository.unavailable",
+                    "repository": name,
+                    "checkout": str(path),
+                    "reason_code": reason_code or "repository-observation-failed",
+                    "reason": str(recovery_error)[:200],
+                })
+                metrics["errors"][-1]["recovery_reason"] = str(recovery_error)[:200]
+                continue
             repositories[name] = current
+            metrics["metadata_paths"] += counts["metadata_paths"]
             metrics["enumerated_repositories"].append(name)
     artifacts = {}
     paths = {Path(sys.executable)}
