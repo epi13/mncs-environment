@@ -162,6 +162,21 @@ A handoff additionally records consumer-facing continuation information such as:
 
 Natural-language summaries may accompany a handoff, but they are not the canonical state.
 
+When a WorkIntent binds canonical governance, Environment evaluates handoff and
+acceptance through Rights and Provenance's transition ledger using Environment's
+fixed session lifecycle graph. Both sides require an authenticated principal and
+an accepted responsibility record. The session snapshot stores the receipt
+chain; the handoff and resume events reference their committed receipts. Replays
+return the stored transition result. A cross-principal acceptance clears the
+previous principal's session write authority and releases the session's claims;
+the receiver must establish any needed rights and acquire coordination again.
+
+The current binding pins a normalized governance digest from the WorkIntent. It
+does not independently resolve grant issuers or fetch current revocation and
+supersession state at acceptance. A receipt is durable evidence of the decision
+over those bound inputs; it is not by itself proof that the inputs came from a
+trusted issuer.
+
 ### First-use context and inspection
 
 The canonical entry operation discovers a local definition, resolves its

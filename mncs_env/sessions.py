@@ -27,12 +27,15 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+from mncs_rights_provenance import governance as rights_governance
+
 from . import authority as authority_module
 from . import campaign_selector, composition
 from . import capabilities as capabilities_module
 from . import claims as claims_module
-from . import events as events_module
 from . import demand as demand_module
+from . import events as events_module
+from . import governance as governance_module
 from . import invocation_artifacts as invocation_artifacts_module
 from . import invocation_context as invocation_context_module
 from . import readiness as readiness_module
@@ -65,6 +68,11 @@ LEGACY_CAMPAIGN_CHARTER_EVIDENCE_PREFIX = "evidence/campaign-charter-"
 CAMPAIGN_OBSERVATION_PREFLIGHT_SCHEMA = (
     "mncs.environment.campaign-observation-preflight/1"
 )
+
+GOVERNED_SESSION_TRANSITIONS = {
+    "active": ("handed_off",),
+    "handed_off": ("active",),
+}
 
 
 def is_campaign_charter_evidence_path(path: Any) -> bool:
@@ -3525,6 +3533,11 @@ class Session:
             "lifecycle": "defined",
             "lifecycle_history": [{"state": "defined", "reason": "session created", "at": utcnow()}],
             "intent": environment.get("intent"),
+            "governance_policy_digest": (
+                digest_hex((environment.get("intent") or {}).get("canonical_governance"), length=64)
+                if (environment.get("intent") or {}).get("canonical_governance") is not None
+                else None
+            ),
             "authority": environment.get("authority"),
             "rights": environment.get("rights", {}),
             **({
@@ -4008,6 +4021,28 @@ class Session:
 
     def attach_intent(self, raw_intent: dict[str, Any]) -> dict[str, Any]:
         intent = parse_intent(raw_intent)
+        prior_intent = self.snapshot.get("intent")
+        prior_config = governance_module.normalize_config(
+            prior_intent.get("canonical_governance")
+            if isinstance(prior_intent, dict) else None
+        )
+        next_config = governance_module.normalize_config(
+            intent.get("canonical_governance")
+        )
+        prior_digest = (
+            digest_hex(prior_config, length=64) if prior_config is not None else None
+        )
+        next_digest = (
+            digest_hex(next_config, length=64) if next_config is not None else None
+        )
+        bound_digest = self.snapshot.get("governance_policy_digest")
+        if bound_digest is not None and bound_digest != prior_digest:
+            raise LifecycleError("session governance policy binding is inconsistent")
+        if prior_digest != next_digest:
+            raise LifecycleError(
+                "canonical governance is bound at session entry and cannot be added, removed, or replaced"
+            )
+        self.snapshot["governance_policy_digest"] = next_digest
         self.snapshot["intent"] = intent
         self._emit("intent.attached", self.snapshot.get("consumer_id", "unknown"),
                    {"intent_id": intent["identity"]})
@@ -4046,6 +4081,10 @@ class Session:
                     or grant.get("schema_version") != "mncs.environment.authority-scope-grant/1"
                     or grant.get("session_id") != self.session_id
                     or grant.get("campaign_id") != (self.snapshot.get("campaign") or {}).get("identity")):
+                continue
+            current_principal = self.snapshot.get("authenticated_principal_id")
+            if (isinstance(current_principal, str) and current_principal
+                    and grant.get("authorized_by_principal_id") != current_principal):
                 continue
             repository = grant.get("repository")
             if not isinstance(repository, str) or not repository:
@@ -10827,9 +10866,10 @@ class Session:
         notes = list(notes or [])
         blockers = list(blockers or [])
         next_actions = list(next_actions or [])
+        policy_digest = self._canonical_governance_policy_digest()
 
         def request_digest(checkpoint_identity: str, source_principal: str | None) -> str:
-            return digest_hex({
+            payload = {
                 "session_id": self.session_id,
                 "checkpoint_id": checkpoint_identity,
                 "from_consumer": self.snapshot.get("consumer_id", ""),
@@ -10839,7 +10879,10 @@ class Session:
                 "notes": notes,
                 "blockers": blockers,
                 "next_actions": next_actions,
-            })
+            }
+            if policy_digest is not None:
+                payload["governance_policy_digest"] = policy_digest
+            return digest_hex(payload)
 
         if self.snapshot.get("lifecycle") == "handed_off":
             pending_id = self.snapshot.get("pending_handoff_id")
@@ -10853,7 +10896,8 @@ class Session:
                     self.snapshot.get("authenticated_principal_id"),
                 )
                 legacy_match = (
-                    request_id is None
+                    policy_digest is None
+                    and request_id is None
                     and "request_digest" not in existing
                     and existing.get("to_consumer") == to_consumer
                     and existing.get("to_authenticated_principal_id") == to_authenticated_principal_id
@@ -10864,14 +10908,26 @@ class Session:
                 if (
                     existing.get("request_digest") == expected_digest
                     and existing.get("request_id") == request_id
+                    and existing.get("governance_policy_digest") == policy_digest
                 ) or legacy_match:
                     events = self._log()
                     if not any(event.get("type") == "handoff.created"
                                and event.get("payload", {}).get("handoff_id") == pending_id
                                for event in events):
-                        self._emit("handoff.created", self.snapshot.get("consumer_id", "unknown"), {
-                            "handoff_id": pending_id, "to_consumer": to_consumer,
-                        })
+                        event_payload = {
+                            "handoff_id": pending_id,
+                            "to_consumer": to_consumer,
+                        }
+                        receipt = self._committed_transition_receipt(
+                            f"session-handoff:{pending_id}"
+                        )
+                        if receipt is not None:
+                            event_payload["transition_receipt"] = receipt
+                        self._emit(
+                            "handoff.created",
+                            self.snapshot.get("consumer_id", "unknown"),
+                            event_payload,
+                        )
                         self._save()
                     return existing
             raise LifecycleError("a different owner-issued handoff is already pending")
@@ -10905,12 +10961,26 @@ class Session:
             "next_actions": next_actions,
             "request_id": request_id,
             "request_digest": record_digest,
+            **({
+                "governance_policy_digest": policy_digest,
+            } if policy_digest is not None else {}),
             "created_at": utcnow(),
         }
+        transition_result = self._build_governed_session_transition(
+            transition_id=f"session-handoff:{record_identity}",
+            action="session.handoff",
+            to_state="handed_off",
+            actor_principal_id=source_principal,
+            evidence=[{
+                "kind": "checkpoint",
+                "ref": f"checkpoint:{checkpoint['identity']}",
+            }],
+        )
         existing = self.store.load_handoff(self.session_id, record_identity)
         if existing is not None:
             if (existing.get("request_id") != request_id
-                    or existing.get("request_digest") != record_digest):
+                    or existing.get("request_digest") != record_digest
+                    or existing.get("governance_policy_digest") != policy_digest):
                 raise LifecycleError("handoff identity is already bound to conflicting request state")
             record = existing
         else:
@@ -10921,14 +10991,23 @@ class Session:
         self.snapshot["pending_handoff_id"] = record["identity"]
         transitioned_to_handed_off = False
         if self.snapshot.get("lifecycle") == "active":
+            if transition_result is not None:
+                self.snapshot["governance_transition_ledger"] = transition_result["ledger"]
+                self.snapshot["governance_policy_digest"] = transition_result["policy_digest"]
             self.transition("handed_off", f"handoff to {to_consumer}")
             transitioned_to_handed_off = True
         events = self._log()
         if not any(event.get("type") == "handoff.created"
                    and event.get("payload", {}).get("handoff_id") == record["identity"]
                    for event in events):
+            event_payload = {
+                "handoff_id": record["identity"],
+                "to_consumer": to_consumer,
+            }
+            if transition_result is not None:
+                event_payload["transition_receipt"] = transition_result["receipt"]
             self._emit("handoff.created", self.snapshot.get("consumer_id", "unknown"),
-                       {"handoff_id": record["identity"], "to_consumer": to_consumer})
+                       event_payload)
             if not transitioned_to_handed_off:
                 self._save()
         return record
@@ -10984,13 +11063,21 @@ class Session:
             if not any(event.get("type") == "session.resumed"
                        and event.get("payload", {}).get("handoff_id") == handoff_id
                        for event in events):
-                self._emit("session.resumed", consumer_id, {
+                event_payload = {
                     "previous_consumer": accepted.get("previous_consumer"),
                     "handoff_id": handoff_id,
                     "revalidation": result.get("divergence", {}),
-                })
+                }
+                if isinstance(result.get("transition_receipt"), dict):
+                    event_payload["transition_receipt"] = result["transition_receipt"]
+                self._emit("session.resumed", consumer_id, event_payload)
                 self._save()
             return result
+        policy_digest = self._canonical_governance_policy_digest()
+        if record.get("governance_policy_digest") != policy_digest:
+            raise LifecycleError(
+                "governance policy changed or was absent after the handoff proposal"
+            )
         if (source_principal is not None
                 and self.snapshot.get("authenticated_principal_id") != source_principal):
             raise LifecycleError("handoff source principal no longer matches the session owner")
@@ -11011,6 +11098,24 @@ class Session:
         # recipient and fencing record are committed together in the next
         # immutable snapshot revision.
         divergence = self.revalidate()
+        transition_result = self._build_governed_session_transition(
+            transition_id=f"session-accept:{handoff_id}",
+            action="session.accept",
+            to_state="active",
+            actor_principal_id=authenticated_principal_id,
+            evidence=[{
+                "kind": "handoff",
+                "ref": f"handoff:{handoff_id}:{record.get('request_digest', '')}",
+            }],
+        )
+        release_result = self._release_own_claims(
+            f"handoff {handoff_id} accepted; claims require fresh acquisition",
+            request_id=f"handoff-accept:{handoff_id}",
+        )
+        if release_result.get("error"):
+            raise LifecycleError(
+                f"handoff claims could not be released: {release_result['error']}"
+            )
         self.snapshot["consumer_id"] = consumer_id
         self.snapshot["consumer_kind"] = consumer_kind
         if authenticated_principal_id is not None:
@@ -11019,6 +11124,9 @@ class Session:
             campaign["principal_id"] = authenticated_principal_id
             self.snapshot["campaign"] = campaign
         self.snapshot["authority"] = dict(self.snapshot.get("authority", {}))
+        if source_principal != authenticated_principal_id:
+            self.snapshot["authority"]["writable"] = []
+            self.snapshot["authority"]["grants"] = []
         self.snapshot["authority"]["subject"] = consumer_id
         campaign = dict(self.snapshot.get("campaign") or {})
         consumers = list(campaign.get("authorized_consumers", []))
@@ -11030,6 +11138,10 @@ class Session:
         self.snapshot["campaign"] = campaign
         result = {"previous_consumer": previous, "consumer_id": consumer_id,
                   "handoff_id": handoff_id, "divergence": divergence}
+        if transition_result is not None:
+            self.snapshot["governance_transition_ledger"] = transition_result["ledger"]
+            self.snapshot["governance_policy_digest"] = transition_result["policy_digest"]
+            result["transition_receipt"] = transition_result["receipt"]
         accepted_handoffs.append({
             "handoff_id": handoff_id,
             "request_id": request_id,
@@ -11044,9 +11156,14 @@ class Session:
         self.snapshot["accepted_handoffs"] = accepted_handoffs[-64:]
         self.snapshot["pending_handoff_id"] = None
         self.transition("active", f"handoff {handoff_id} accepted by {consumer_id} (was {previous})")
-        self._emit("session.resumed", consumer_id,
-                   {"previous_consumer": previous, "handoff_id": handoff_id,
-                    "revalidation": divergence})
+        event_payload = {
+            "previous_consumer": previous,
+            "handoff_id": handoff_id,
+            "revalidation": divergence,
+        }
+        if transition_result is not None:
+            event_payload["transition_receipt"] = transition_result["receipt"]
+        self._emit("session.resumed", consumer_id, event_payload)
         return result
 
     def _release_own_claims(
@@ -12306,3 +12423,125 @@ class Session:
             "completion": self.snapshot.get("completion"),
             "lifecycle_history": self.snapshot.get("lifecycle_history", []),
         }
+
+    def _canonical_governance_config(self) -> dict[str, Any] | None:
+        intent = self.snapshot.get("intent")
+        raw = intent.get("canonical_governance") if isinstance(intent, dict) else None
+        try:
+            return governance_module.normalize_config(raw)
+        except ValueError as error:
+            raise LifecycleError(
+                f"session canonical governance is invalid: {error}"
+            ) from error
+
+    def _canonical_governance_policy_digest(self) -> str | None:
+        config = self._canonical_governance_config()
+        bound = self.snapshot.get("governance_policy_digest")
+        if config is None:
+            if isinstance(bound, str) and bound:
+                raise LifecycleError(
+                    "canonical governance was removed from a governed session"
+                )
+            return None
+        digest = digest_hex(config, length=64)
+        if bound is not None and bound != digest:
+            raise LifecycleError(
+                "session canonical governance differs from its entry binding"
+            )
+        return digest
+
+    def _build_governed_session_transition(
+        self,
+        *,
+        transition_id: str,
+        action: str,
+        to_state: str,
+        actor_principal_id: str | None,
+        evidence: list[dict[str, str]],
+    ) -> dict[str, Any] | None:
+        config = self._canonical_governance_config()
+        policy_digest = self._canonical_governance_policy_digest()
+        if config is None:
+            return None
+        if not isinstance(actor_principal_id, str) or not actor_principal_id:
+            raise LifecycleError(
+                f"governed {action} requires an authenticated principal"
+            )
+        current = self.snapshot.get("lifecycle")
+        if current not in GOVERNED_SESSION_TRANSITIONS:
+            raise LifecycleError(
+                f"governed {action} cannot start from lifecycle {current!r}"
+            )
+        ledger_raw = self.snapshot.get("governance_transition_ledger")
+        try:
+            ledger = (
+                rights_governance.TransitionLedger.from_dict(ledger_raw)
+                if ledger_raw is not None else rights_governance.TransitionLedger()
+            )
+        except (TypeError, ValueError) as error:
+            raise LifecycleError(
+                f"persisted governance transition ledger is invalid: {error}"
+            ) from error
+        resource = {
+            "kind": "artifact",
+            "reference": f"environment-session:{self.session_id}",
+        }
+        provenance = rights_governance.seal_provenance_record({
+            "record_id": f"environment-transition:{transition_id}",
+            "actor": actor_principal_id,
+            "action": action,
+            "resource": resource,
+            "evidence": evidence,
+            "recorded_at": int(time.time()),
+        })
+        request = {
+            "schema_version": rights_governance.TRANSITION_SCHEMA,
+            "transition_id": transition_id,
+            "actor": actor_principal_id,
+            "action": action,
+            "resource": resource,
+            "from_state": current,
+            "to_state": to_state,
+            "precondition": {"expected": current, "actual": current},
+            "evidence": evidence,
+        }
+        decision = ledger.apply(
+            request,
+            grants=config.get("grants", []),
+            responsibilities=config.get("responsibilities", []),
+            provenance=[provenance],
+            allowed_transitions=GOVERNED_SESSION_TRANSITIONS,
+            require_responsibility=True,
+        )
+        receipt = decision.get("receipt")
+        if decision.get("verdict") != "pass" or not isinstance(receipt, dict):
+            reasons = ", ".join(decision.get("reasons", []))
+            raise LifecycleError(
+                f"governed {action} is {decision.get('verdict', 'unknown')}: {reasons}"
+            )
+        return {
+            "ledger": ledger.to_dict(),
+            "policy_digest": policy_digest,
+            "receipt": dict(receipt),
+        }
+
+    def _committed_transition_receipt(
+        self, transition_id: str,
+    ) -> dict[str, Any] | None:
+        raw = self.snapshot.get("governance_transition_ledger")
+        if raw is None:
+            return None
+        try:
+            ledger = rights_governance.TransitionLedger.from_dict(raw)
+        except (TypeError, ValueError) as error:
+            raise LifecycleError(
+                f"persisted governance transition ledger is invalid: {error}"
+            ) from error
+        receipt = next(
+            (
+                item for item in ledger.receipts
+                if item.get("transition_id") == transition_id
+            ),
+            None,
+        )
+        return dict(receipt) if isinstance(receipt, dict) else None

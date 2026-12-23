@@ -37,6 +37,8 @@ FAMILY = Path(_TEST_FAMILY).expanduser().resolve() if _TEST_FAMILY else next(
     ROOT.parent,
 )
 
+from mncs_rights_provenance import governance as rights_governance  # noqa: E402
+
 from mncs_env import (  # noqa: E402
     authority,
     briefing,
@@ -90,6 +92,65 @@ def make_session(state_dir, **overrides):
     session.transition("ready", "test")
     session.transition("active", "test")
     return session
+
+
+def session_governance_config(
+    source_principal: str,
+    receiver_principal: str,
+    *,
+    include_receiver_grant: bool = True,
+    include_receiver_responsibility: bool = True,
+) -> dict:
+    now = int(time.time())
+    records = [
+        (source_principal, "session.handoff", True),
+        (receiver_principal, "session.accept", include_receiver_grant),
+    ]
+    grants = []
+    responsibilities = []
+    for principal, action, include in records:
+        if not include:
+            continue
+        grants.append({
+            "grant_id": f"grant:{principal}:{action}",
+            "issuer": "project-owner",
+            "subject": principal,
+            "actions": [action],
+            "scope": {"kind": "workspace"},
+            "basis": "explicit-owner-approval",
+            "issued_at": now,
+            "effective_at": now,
+            "expires_at": now + 3600,
+            "evidence": [{"kind": "approval", "digest": "sha256:project-owner"}],
+        })
+        if (principal == source_principal
+                or include_receiver_responsibility):
+            responsibilities.append(rights_governance.accept_responsibility(
+                {
+                    "responsibility_id": f"responsibility:{principal}:{action}",
+                    "assigned_by": "project-owner",
+                    "subject": principal,
+                    "actions": [action],
+                    "scope": {"kind": "workspace"},
+                    "assigned_at": now,
+                    "effective_at": now,
+                    "expires_at": now + 3600,
+                },
+                actor=principal,
+                accepted_at=now,
+                evidence=[{
+                    "kind": "acceptance",
+                    "digest": f"sha256:accept:{principal}:{action}",
+                }],
+            ))
+    return {
+        "schema_version": "mncs.environment.canonical-governance/1",
+        "grants": grants,
+        "responsibilities": responsibilities,
+        "provenance_records": [],
+        "required_actions": [],
+        "require_responsibility": False,
+    }
 
 
 def context_for(**overrides):
@@ -10852,6 +10913,166 @@ class SessionTests(unittest.TestCase):
                     remaining=["resume validation"],
                     request_id="req_checkpoint_restart_replay",
                 )
+
+    def test_governed_handoff_acceptance_persists_receipts_without_transferring_rights(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            source_principal = "ctrl_governed_source"
+            receiver_principal = "ctrl_governed_receiver"
+            config = session_governance_config(source_principal, receiver_principal)
+            session = make_session(
+                state,
+                intent={"goal": "governed handoff fixture",
+                        "canonical_governance": config},
+            )
+            session.snapshot["authenticated_principal_id"] = source_principal
+            session.snapshot["campaign"]["principal_id"] = source_principal
+            authority_snapshot = dict(session.snapshot.get("authority") or {})
+            authority_snapshot["writable"] = ["mncs-environment"]
+            session.snapshot["authority"] = authority_snapshot
+            session._save()
+            source_claim = claims.acquire(
+                session.store,
+                repository="mncs-environment",
+                session_id=session.session_id,
+                consumer_id=session.snapshot["consumer_id"],
+                basis=claims.BASIS_EXPLICIT,
+                reason="fixture claim before governed acceptance",
+                request_id="req_governed_source_claim",
+            )
+
+            with self.assertRaisesRegex(
+                sessions.LifecycleError, "cannot be added, removed, or replaced"
+            ):
+                session.attach_intent({"goal": "remove governance"})
+
+            handoff = session.handoff(
+                to_consumer="agent-governed-receiver",
+                to_authenticated_principal_id=receiver_principal,
+                request_id="req_governed_handoff",
+            )
+            first_ledger = session.snapshot["governance_transition_ledger"]
+            self.assertEqual(len(first_ledger["receipts"]), 1)
+            self.assertEqual(
+                rights_governance.verify_receipt_chain(first_ledger["receipts"])["verdict"],
+                "pass",
+            )
+            created = next(
+                event for event in session._log()
+                if event.get("type") == "handoff.created"
+                and event.get("payload", {}).get("handoff_id") == handoff["identity"]
+            )
+            self.assertEqual(
+                created["payload"]["transition_receipt"]["transition_id"],
+                f"session-handoff:{handoff['identity']}",
+            )
+
+            session_id = session.session_id
+            session.close()
+            receiver = sessions.Session.open(
+                state_dir=state, session_id=session_id, **FAST
+            )
+            accepted = receiver.accept_handoff(
+                handoff["identity"],
+                consumer_id="agent-governed-receiver",
+                authenticated_principal_id=receiver_principal,
+                request_id="req_governed_accept",
+            )
+            self.assertEqual(
+                accepted["transition_receipt"]["transition_id"],
+                f"session-accept:{handoff['identity']}",
+            )
+            self.assertEqual(receiver.snapshot["lifecycle"], "active")
+            self.assertEqual(receiver.snapshot["authenticated_principal_id"], receiver_principal)
+            self.assertEqual(receiver.snapshot["authority"]["writable"], [])
+            self.assertNotIn("mncs-environment", receiver.effective_authority()["writable"])
+            active_claims = claims.active_claims(receiver.store.read_claims())
+            self.assertFalse(any(
+                record.get("session_id") == session_id
+                for record in active_claims.values()
+            ))
+            release_events = [
+                event for event in receiver._log()
+                if event.get("type") == "lease.released"
+                and event.get("payload", {}).get("request_id")
+                == f"handoff-accept:{handoff['identity']}"
+            ]
+            self.assertEqual(len(release_events), 1)
+            self.assertEqual(source_claim["repository"], "mncs-environment")
+            self.assertEqual(
+                release_events[0]["payload"]["released"], ["claim:mncs-environment"]
+            )
+            ledger = receiver.snapshot["governance_transition_ledger"]
+            self.assertEqual(len(ledger["receipts"]), 2)
+            self.assertEqual(
+                rights_governance.verify_receipt_chain(ledger["receipts"])["verdict"],
+                "pass",
+            )
+
+            receiver.close()
+            receiver = sessions.Session.open(
+                state_dir=state, session_id=session_id, **FAST
+            )
+            reopened_ledger = receiver.snapshot["governance_transition_ledger"]
+            self.assertEqual(len(reopened_ledger["receipts"]), 2)
+            self.assertEqual(
+                rights_governance.verify_receipt_chain(reopened_ledger["receipts"])["verdict"],
+                "pass",
+            )
+            replay = receiver.accept_handoff(
+                handoff["identity"],
+                consumer_id="agent-governed-receiver",
+                authenticated_principal_id=receiver_principal,
+                request_id="req_governed_accept",
+            )
+            self.assertEqual(replay, accepted)
+            self.assertEqual(
+                len(receiver.snapshot["governance_transition_ledger"]["receipts"]), 2
+            )
+
+    def test_governed_acceptance_cannot_waive_receiver_responsibility(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            source_principal = "ctrl_no_waiver_source"
+            receiver_principal = "ctrl_no_waiver_receiver"
+            config = session_governance_config(
+                source_principal,
+                receiver_principal,
+                include_receiver_responsibility=False,
+            )
+            session = make_session(
+                state,
+                intent={"goal": "governed no-waiver fixture",
+                        "canonical_governance": config},
+            )
+            session.snapshot["authenticated_principal_id"] = source_principal
+            session.snapshot["campaign"]["principal_id"] = source_principal
+            session._save()
+            handoff = session.handoff(
+                to_consumer="agent-no-waiver",
+                to_authenticated_principal_id=receiver_principal,
+                request_id="req_no_waiver_handoff",
+            )
+
+            receiver = sessions.Session.open(
+                state_dir=state, session_id=session.session_id, **FAST
+            )
+            with self.assertRaisesRegex(
+                sessions.LifecycleError, "governed session.accept is unknown"
+            ):
+                receiver.accept_handoff(
+                    handoff["identity"],
+                    consumer_id="agent-no-waiver",
+                    authenticated_principal_id=receiver_principal,
+                    request_id="req_no_waiver_accept",
+                )
+            self.assertEqual(receiver.snapshot["lifecycle"], "handed_off")
+            self.assertEqual(
+                receiver.snapshot["authenticated_principal_id"], source_principal
+            )
+            self.assertEqual(
+                len(receiver.snapshot["governance_transition_ledger"]["receipts"]), 1
+            )
 
     def test_authenticated_cross_principal_handoff_is_fenced_and_retryable(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

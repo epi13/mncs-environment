@@ -180,11 +180,21 @@ projects the selected records into a bounded
 stores that projection and the exact input digests; it does not duplicate
 license or provenance decision logic.
 
-The binding is the authority source. A manifest, license file, dependency
-metadata, or governance profile cannot name its own issuer or expand policy
-scope. Rights declarations and evidence remain separate from operational
-agent guidance. Unknown ownership, origin, license terms, or compatibility
-stay reviewable and do not block entry by themselves.
+The binding is the authority source for the projected Rights context. A
+manifest, license file, dependency metadata, or governance profile cannot name
+its own issuer or expand policy scope. Rights declarations and evidence remain
+separate from operational agent guidance. Unknown ownership, origin, license
+terms, or compatibility stay reviewable and do not block entry by themselves.
+
+Session `canonical_governance` is a separate transition input. Environment pins
+its normalized digest at WorkIntent entry and rejects later attempts to add,
+remove, or replace the policy through intent attachment. Governed handoff and
+acceptance use the Rights transition ledger and Environment's fixed session
+lifecycle graph, with responsibility required at both transitions. The current
+integration does not resolve grant issuers against an independent trust anchor
+or refresh revocation and supersession state at acceptance. Its receipt chain
+is therefore durable transition history over the bound records, not an
+independent issuer-authenticity proof.
 
 On revalidation, unchanged digests reuse the current context identity. A
 changed manifest or profile creates a new identity and a replayable

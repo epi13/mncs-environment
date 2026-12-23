@@ -240,7 +240,13 @@ class CanonicalGovernanceTests(unittest.TestCase):
             "evidence": [{"kind": "operation", "digest": "sha256:op"}],
             "allowed_transitions": {"ready": ["mutated"]},
         }
-        decision = governance.evaluate_transition_action(config, request, now=500)
+        decision = governance.evaluate_transition_action(
+            config,
+            request,
+            now=500,
+            allowed_transitions={"ready": ["mutated"]},
+            require_responsibility=True,
+        )
         self.assertEqual(decision["verdict"], "pass", decision.get("reasons"))
         self.assertIsNotNone(decision["receipt"])
         self.assertEqual(
@@ -251,9 +257,46 @@ class CanonicalGovernanceTests(unittest.TestCase):
             config,
             {**request, "evidence": [{"kind": "operation", "digest": "sha256:other"}]},
             now=500,
+            allowed_transitions={"ready": ["mutated"]},
+            require_responsibility=True,
         )
         self.assertEqual(unbound["verdict"], "fail")
         self.assertIsNone(unbound["receipt"])
+
+
+    def test_request_cannot_supply_transition_graph_or_waive_responsibility(self) -> None:
+        config = governance.normalize_config(_config(
+            responsibilities=[],
+            require_responsibility=False,
+        ))
+        request = {
+            "schema_version": rights_governance.TRANSITION_SCHEMA,
+            "transition_id": "transition-untrusted-graph",
+            "actor": "ses_agent",
+            "action": "write",
+            "resource": {"kind": "repository", "repository": REPO},
+            "from_state": "ready",
+            "to_state": "mutated",
+            "precondition": {"expected": "ready", "actual": "ready"},
+            "evidence": [{"kind": "operation", "digest": "sha256:op"}],
+            "allowed_transitions": {"ready": ["mutated"]},
+            "require_responsibility": False,
+        }
+        missing_graph = governance.evaluate_transition_action(
+            config, request, now=500
+        )
+        self.assertEqual(missing_graph["verdict"], "unknown")
+        self.assertIsNone(missing_graph["receipt"])
+
+        required = governance.evaluate_transition_action(
+            config,
+            request,
+            now=500,
+            allowed_transitions={"ready": ["mutated"]},
+            require_responsibility=True,
+        )
+        self.assertEqual(required["verdict"], "unknown")
+        self.assertIsNone(required["receipt"])
 
 
 if __name__ == "__main__":

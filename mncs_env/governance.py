@@ -10,7 +10,8 @@ records every function is a no-op so existing intent behavior is preserved.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from collections.abc import Mapping
+from typing import Any
 
 from mncs_rights_provenance import governance as rights_governance
 
@@ -225,8 +226,15 @@ def evaluate_transition_action(
     now: Any = None,
     evidence_digest: str | None = None,
     allowed_transitions: Mapping[str, Any] | None = None,
+    require_responsibility: bool | None = None,
 ) -> dict[str, Any]:
-    """Evaluate one explicit transition using the config's canonical records."""
+    """Evaluate a transition using canonical records and a trusted state graph.
+
+    Transition graphs are supplied by the owning lifecycle implementation. A
+    request's own transition graph is untrusted input and must never define
+    what the evaluator considers legal. Responsibility waivers are likewise
+    an explicit caller policy choice, not a requester assertion.
+    """
     if config is None:
         return {
             "required": False,
@@ -235,15 +243,34 @@ def evaluate_transition_action(
             "reason": "canonical governance is not configured",
             "receipt": None,
         }
+    if allowed_transitions is None:
+        return {
+            "required": True,
+            "verdict": "unknown",
+            "allowed": False,
+            "reason": "trusted transition graph is unavailable",
+            "receipt": None,
+        }
+    responsibility_required = (
+        bool(config.get("require_responsibility", True))
+        if require_responsibility is None else require_responsibility
+    )
+    if not isinstance(responsibility_required, bool):
+        return {
+            "required": True,
+            "verdict": "unknown",
+            "allowed": False,
+            "reason": "responsibility policy is unavailable",
+            "receipt": None,
+        }
     decision = rights_governance.evaluate_transition(
         request,
         grants=config.get("grants", []),
         responsibilities=config.get("responsibilities", []),
         provenance=config.get("provenance_records", []),
-        allowed_transitions=allowed_transitions if allowed_transitions is not None
-        else request.get("allowed_transitions"),
+        allowed_transitions=allowed_transitions,
         now=now,
-        require_responsibility=bool(config.get("require_responsibility", True)),
+        require_responsibility=responsibility_required,
         evidence_digest=evidence_digest,
     )
     return {"required": True, **decision}
