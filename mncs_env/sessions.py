@@ -6300,6 +6300,16 @@ class Session:
             repo_facts=observed_facts,
             scope=normalized_scope,
         )
+        provider_path = os.environ.get("MNCS_RELATIONS_CONFIG")
+        if (provider_path is not None and verdict["verdict"] == "allow"
+                and action in (*authority_module.MUTATING_ACTIONS, "delete", "merge",
+                               "publish", "delegate", "verify")):
+            from .relational import constrain
+            verdict = constrain(
+                verdict, provider_path, self.snapshot.get("authenticated_principal_id"),
+                self.session_id, repository, observed_facts.get(repository, {}),
+                target, action, normalized_scope,
+            )
         claim_conflict = verdict.get("claim_conflict")
         if isinstance(claim_conflict, dict):
             blocker = claim_conflict.get("blocking_claim")
@@ -6395,7 +6405,7 @@ class Session:
                 "action": action,
                 "target": target,
                 "reason": verdict["reason"],
-                "decision_domain": "coordination",
+                "decision_domain": verdict.get("decision_domain", "coordination"),
                 "required_coordination": verdict.get(
                     "required_coordination", "scope-refresh-or-isolation",
                 ),
@@ -6417,10 +6427,14 @@ class Session:
                 )
             if isinstance(claim_conflict, dict):
                 deferred_payload["claim_conflict"] = claim_conflict
-            deferred_event = self._emit(
-                "authority.coordination-deferred", "environment",
-                deferred_payload,
-            )
+            event_type = "authority.coordination-deferred"
+            if verdict.get("decision_domain") == "relational-evidence":
+                event_type = "authority.evidence-deferred"
+                deferred_payload.pop("required_coordination", None)
+                deferred_payload.pop("coordination_status", None)
+            if "relations" in verdict:
+                deferred_payload["relations"] = verdict["relations"]
+            deferred_event = self._emit(event_type, "environment", deferred_payload)
             if (
                 isinstance(deferred_event.get("identity"), str)
                 and type(deferred_event.get("sequence")) is int

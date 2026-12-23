@@ -140,11 +140,20 @@ class CanonicalGovernanceTests(unittest.TestCase):
         authority_context = dict(context)
         authority_context["writable"] = []
         verdict = authority.evaluate(
-            authority_context, action="write", target=REPO, session_id="ses_agent"
+            authority_context, action="write", target=REPO, repo_facts={REPO: {"clean": True, "main_branch": True}},
+            session_id="ses_agent"
         )
         self.assertEqual(verdict["verdict"], "allow", verdict)
         self.assertEqual(verdict["authorization_basis"], "canonical-governance")
         self.assertTrue(verdict["canonical_governance"]["allowed"])
+
+    def test_grant_cannot_establish_workspace_readiness(self):
+        for facts in ({}, {REPO: {"clean": False, "main_branch": True}}):
+            decision = authority.evaluate(_context(), action="write", target=REPO,
+                                          session_id="ses_agent", repo_facts=facts)
+            self.assertEqual(decision["verdict"], "defer")
+            self.assertEqual(decision["decision_domain"], "coordination")
+            self.assertFalse(decision["persistent_authority_required"])
 
     def test_unaccepted_responsibility_defers_instead_of_allowing(self) -> None:
         config = _config(
@@ -192,7 +201,8 @@ class CanonicalGovernanceTests(unittest.TestCase):
         context = _context(canonical_governance=config)
         context["writable"] = []
         verdict = authority.evaluate(
-            context, action="write", target=REPO, session_id="ses_agent"
+            context, action="write", target=REPO, repo_facts={REPO: {"clean": True, "main_branch": True}},
+            session_id="ses_agent"
         )
         self.assertEqual(verdict["verdict"], "allow", verdict)
 
@@ -212,6 +222,7 @@ class CanonicalGovernanceTests(unittest.TestCase):
             context,
             action="write",
             target=f"{REPO}/src/app.py",
+            repo_facts={REPO: {"clean": True, "main_branch": True}},
             session_id="ses_agent",
         )
         self.assertEqual(verdict["verdict"], "allow", verdict)

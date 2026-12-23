@@ -50,6 +50,7 @@ PRIORITY = {
 EVENT_CLASSES = {
     "authority.denied": ("safety", "an authority denial names this session"),
     "authority.escalated": ("safety", "an escalation needs a decision"),
+    "authority.evidence-deferred": ("verification", "current evidence is required"),
     "authority.coordination-deferred": (
         "coordination", "an operation needs a coordination prerequisite",
     ),
@@ -116,7 +117,7 @@ def classify_event(event: dict[str, Any]) -> dict[str, Any] | None:
         if outcome in ("succeeded", "failed"):
             item["summary"] = f"Environment read operation {outcome}"
         _add_read_measurements(item, payload)
-    if kind == "authority.coordination-deferred":
+    if kind in ("authority.coordination-deferred", "authority.evidence-deferred"):
         # Deferral reasons can contain raw targets. Keep the capsule actionable
         # by exposing only bounded machine-readable coordination guidance.
         for key in (

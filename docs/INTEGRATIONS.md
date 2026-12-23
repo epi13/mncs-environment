@@ -295,3 +295,15 @@ Selected Store preparation and invocations share a derived artifact cache under
 storage; Store owns source/compiler-bound keys and validates cache contents.
 This avoids repeated cold compilation when a sandbox cannot write the home
 cache. It introduces no registry or readiness assertion independent of Store.
+
+### Signed effect observations
+
+An operator may configure MNCS_RELATIONS_CONFIG in the service process.
+Session.check consults the Rights provider for otherwise eligible write,
+mutate, execute, retire, delete, merge, publish, delegate and verify actions.
+The request binds the authenticated participant, session ID, observed checkout,
+normalized scope, target, revision and action. Missing evidence defers work.
+No signed verdict can remove an existing protected scope or coordination block.
+See mncs-rights-provenance/docs/signed-provider.md for provisioning and the
+replica format. The provider extra is needed for this binding and its signed
+integration test. Agents cannot supply this setting through work intent.

@@ -883,20 +883,6 @@ def evaluate(
             retirement_decision["canonical_governance"] = canonical_decision
         return retirement_decision
     if action in MUTATING_ACTIONS:
-        if canonical_authorized and not proposal_worktree:
-            return {
-                "verdict": "allow",
-                "decision_domain": "eligibility",
-                "authorization_basis": "canonical-governance",
-                "coordination_status": "explicit-canonical-governance-verified",
-                "persistent_claim_required": False,
-                "persistent_authority_required": False,
-                "reason": (
-                    f"{target} authorized by explicit canonical grant and "
-                    "accepted responsibility"
-                ),
-                "canonical_governance": canonical_decision,
-            }
         facts = (repo_facts or {}).get(repo, {})
         owned = any(
             _covers(h.get("scope") or {}, requested or {}) for h in own
@@ -939,11 +925,12 @@ def evaluate(
             if canonical_decision is not None:
                 decision["canonical_governance"] = canonical_decision
             return decision
+        basis = "canonical-governance" if canonical_authorized else "session-writable-scope"
         pristine = bool(
             facts.get("clean")
             and facts.get("main_branch")
             and not facts.get("foreign_signals")
-            and target in context.get("writable", [])
+            and (canonical_authorized or target in context.get("writable", []))
         )
         if not owned and not pristine:
             if scoped_own_claim is not None:
@@ -958,7 +945,7 @@ def evaluate(
                 return {
                     "verdict": "defer",
                     "decision_domain": "coordination",
-                    "authorization_basis": "session-writable-scope",
+                    "authorization_basis": basis,
                     "required_coordination": "exact-claim-scope-coverage",
                     "coordination_status": (
                         "own-claim-does-not-cover-requested-scope"
@@ -981,7 +968,7 @@ def evaluate(
                 return {"verdict": "defer",
                         "required_coordination": "fresh-workspace-observation",
                         "decision_domain": "coordination",
-                        "authorization_basis": "session-writable-scope",
+                        "authorization_basis": basis,
                         "coordination_status": "workspace-scope-not-observed",
                         "persistent_authority_required": False,
                         "next_step": "refresh-workspace-or-select-an-observed-proposal-worktree",
@@ -989,7 +976,7 @@ def evaluate(
             return {"verdict": "defer",
                     "required_coordination": "isolated-worktree-or-exact-scope-lease",
                     "decision_domain": "coordination",
-                    "authorization_basis": "session-writable-scope",
+                    "authorization_basis": basis,
                     "coordination_status": "shared-checkout-needs-isolation-or-lease",
                     "persistent_authority_required": False,
                     "next_step": (
@@ -998,7 +985,7 @@ def evaluate(
                     "reason": f"{repo} is not an isolated proposal worktree (dirty/foreign/off-branch)"}
         mutation_decision = {"verdict": "allow",
                 "decision_domain": "eligibility",
-                "authorization_basis": "session-writable-scope",
+                "authorization_basis": basis,
                 "coordination_status": (
                     "scoped-mutation-lease-held" if owned
                     else "clean-main-no-lease-needed"
