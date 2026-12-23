@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import governance as governance_module
 from .identity import intent_id
 
 SCHEMA = "mncs.environment.work-intent/1"
@@ -43,6 +44,8 @@ LIST_FIELDS = (
     "priorities",
 )
 
+STRUCTURED_FIELDS = ("canonical_governance",)
+
 
 class IntentError(ValueError):
     """Raised when a WorkIntent cannot be trusted."""
@@ -61,6 +64,10 @@ def parse(raw: Any) -> dict[str, Any]:
             intent[field] = raw[field]
     for field in LIST_FIELDS:
         intent[field] = list(raw.get(field, []))
+    if raw.get("canonical_governance") is not None:
+        governance = governance_module.normalize_config(raw.get("canonical_governance"))
+        if governance is not None:
+            intent["canonical_governance"] = governance
     intent["identity"] = intent_id(intent)
     return intent
 
@@ -81,6 +88,11 @@ def _validate(raw: Any) -> list[str]:
         value = raw.get(field, [])
         if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
             errors.append(f"{field} must be a list of strings")
+    if "canonical_governance" in raw and raw["canonical_governance"] is not None:
+        try:
+            governance_module.normalize_config(raw["canonical_governance"])
+        except ValueError as error:
+            errors.append(str(error))
     return errors
 
 

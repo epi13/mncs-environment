@@ -17,6 +17,7 @@ import re
 from typing import Any
 
 from . import claims as claims_module
+from . import governance as governance_module
 
 SCHEMA = "mncs.environment.authority-context/1"
 
@@ -95,6 +96,11 @@ def build_context(
         "denied": sorted(forbidden),
         "grants": list(intent.get("authority_requirements", [])),
     }
+    canonical_governance = governance_module.normalize_config(
+        intent.get("canonical_governance")
+    )
+    if canonical_governance is not None:
+        context["canonical_governance"] = canonical_governance
     return context
 
 
@@ -552,14 +558,44 @@ def evaluate(
     # non-overlapping scope. Unlike mutation, dirt and branch are the
     # *subject* under verification, not a bar.
     conflict_checked = mutating or action == "verify"
-    requested = (
-        _requested_scope(repo, target, scope, repo_facts)
-        if conflict_checked else None
-    )
+    requested = _requested_scope(repo, target, scope, repo_facts)
     proposal_worktree = (
         action in PROPOSAL_WORKTREE_ACTIONS
         and _is_proposal_worktree(requested, repo, repo_facts)
     )
+    canonical_config = context.get("canonical_governance")
+    canonical_decision: dict[str, Any] | None = None
+    canonical_authorized = False
+    if governance_module.required_for(canonical_config, action):
+        evidence_map = context.get("canonical_evidence_digest")
+        evidence_digest = (
+            evidence_map.get(action) if isinstance(evidence_map, dict) else None
+        )
+        canonical_decision = governance_module.evaluate_authority_action(
+            canonical_config,
+            actor=str(context.get("subject", session_id)),
+            action=action,
+            repository=repo,
+            scope=requested,
+            evidence_digest=evidence_digest if isinstance(evidence_digest, str) else None,
+        )
+        if canonical_decision["verdict"] == "fail":
+            return {
+                "verdict": "deny",
+                "decision_domain": "canonical-governance",
+                "reason": canonical_decision["reason"],
+                "canonical_governance": canonical_decision,
+            }
+        if canonical_decision["verdict"] == "unknown":
+            return {
+                "verdict": "defer",
+                "decision_domain": "canonical-governance",
+                "required_coordination": "explicit-canonical-governance-evidence",
+                "next_step": "provide-explicit-verified-authority-and-responsibility",
+                "reason": canonical_decision["reason"],
+                "canonical_governance": canonical_decision,
+            }
+        canonical_authorized = canonical_decision["verdict"] == "pass"
     writable_scope_present = repo in context.get("writable", [])
     proposal_only_write = (
         action in {"write", "mutate"}
@@ -567,7 +603,8 @@ def evaluate(
         and not writable_scope_present
     )
     if ((action in MUTATING_ACTIONS or action in ("publish", "merge"))
-            and not writable_scope_present and not proposal_only_write):
+            and not writable_scope_present and not proposal_only_write
+            and not canonical_authorized):
         return {
             "verdict": "deny",
             "decision_domain": "writable-scope-policy",
@@ -703,7 +740,7 @@ def evaluate(
                 },
             }
     if action in ("publish", "merge"):
-        if repo not in context.get("writable", []):
+        if repo not in context.get("writable", []) and not canonical_authorized:
             return {"verdict": "deny",
                     "reason": f"{repo} is outside this session's writable authority"}
         requested_kind = (requested or {}).get("kind")
@@ -751,6 +788,8 @@ def evaluate(
                 "operation must enforce its repository-native reference update"
             ),
         }
+        if canonical_decision is not None:
+            decision["canonical_governance"] = canonical_decision
         if integration_coordination_overlap_count:
             decision.update({
                 "coordination_overlap_count": (
@@ -789,7 +828,7 @@ def evaluate(
         # proves target safety and checks applicable claim conflicts before it
         # mutates; a persistent claim is not itself evidence that a target is
         # safe to remove.
-        if repo not in context.get("writable", []):
+        if repo not in context.get("writable", []) and not canonical_authorized:
             return {"verdict": "deny",
                     "reason": f"{repo} is outside this session's writable authority"}
         exact_branch_scope = (
@@ -823,10 +862,13 @@ def evaluate(
                     f"{target} retirement needs an exact branch or registered-worktree target"
                 ),
             }
-        return {
+        retirement_decision = {
             "verdict": "allow",
             "decision_domain": "eligibility",
-            "authorization_basis": "writable-repository-rights",
+            "authorization_basis": (
+                "canonical-governance" if canonical_authorized
+                else "writable-repository-rights"
+            ),
             "eligibility_basis": "exact-retirement-target-and-adapter-safety-checks",
             "coordination_status": "target-conflicts-checked-by-retirement-adapter",
             "persistent_claim_required": False,
@@ -837,7 +879,24 @@ def evaluate(
                 "by the retirement adapter"
             ),
         }
+        if canonical_decision is not None:
+            retirement_decision["canonical_governance"] = canonical_decision
+        return retirement_decision
     if action in MUTATING_ACTIONS:
+        if canonical_authorized and not proposal_worktree:
+            return {
+                "verdict": "allow",
+                "decision_domain": "eligibility",
+                "authorization_basis": "canonical-governance",
+                "coordination_status": "explicit-canonical-governance-verified",
+                "persistent_claim_required": False,
+                "persistent_authority_required": False,
+                "reason": (
+                    f"{target} authorized by explicit canonical grant and "
+                    "accepted responsibility"
+                ),
+                "canonical_governance": canonical_decision,
+            }
         facts = (repo_facts or {}).get(repo, {})
         owned = any(
             _covers(h.get("scope") or {}, requested or {}) for h in own
@@ -851,7 +910,7 @@ def evaluate(
             and not _covers(holder.get("scope") or {}, requested or {})
         ), None)
         if proposal_worktree:
-            return {
+            decision = {
                 "verdict": "allow",
                 "decision_domain": "eligibility",
                 "authorization_basis": (
@@ -877,6 +936,9 @@ def evaluate(
                     "claim overlaps remain coordination evidence"
                 ),
             }
+            if canonical_decision is not None:
+                decision["canonical_governance"] = canonical_decision
+            return decision
         pristine = bool(
             facts.get("clean")
             and facts.get("main_branch")
@@ -934,7 +996,7 @@ def evaluate(
                         "acquire-exact-scope-lease-or-select-an-observed-proposal-worktree"
                     ),
                     "reason": f"{repo} is not an isolated proposal worktree (dirty/foreign/off-branch)"}
-        return {"verdict": "allow",
+        mutation_decision = {"verdict": "allow",
                 "decision_domain": "eligibility",
                 "authorization_basis": "session-writable-scope",
                 "coordination_status": (
@@ -943,9 +1005,12 @@ def evaluate(
                 ),
                 "persistent_authority_required": False,
                 "reason": f"{target} mutation by claim" if owned else f"{target} is owned clean scope"}
+        if canonical_decision is not None:
+            mutation_decision["canonical_governance"] = canonical_decision
+        return mutation_decision
     if action == "verify":
         if proposal_worktree:
-            return {
+            decision = {
                 "verdict": "allow",
                 "decision_domain": "eligibility",
                 "authorization_basis": (
@@ -971,6 +1036,9 @@ def evaluate(
                     "non-main worktree"
                 ),
             }
+            if canonical_decision is not None:
+                decision["canonical_governance"] = canonical_decision
+            return decision
         return {"verdict": "allow",
                 "reason": f"{target} verification permitted; "
                           "repo writes must stay within declared ephemeral roots"}
