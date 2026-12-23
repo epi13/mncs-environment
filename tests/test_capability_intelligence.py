@@ -12057,7 +12057,9 @@ def test_coordination_deferrals_project_without_becoming_authority_escalations(
             "repository": "mncs-environment",
             "required_coordination": "scoped-mutation-lease",
             "coordination_status": "exact-scope-lease-required",
-            "next_step": "select-or-create-an-observed-proposal-worktree",
+            "next_step": (
+                "acquire-exact-scope-lease-or-select-an-observed-proposal-worktree"
+            ),
             "persistent_authority_required": False,
             "operation_executed": False,
             "scope": {
@@ -12223,6 +12225,9 @@ def test_coordination_deferrals_project_without_becoming_authority_escalations(
     assert activity["coordination_deferral_count"] == 3
     deferred = activity["coordination_deferrals"][0]
     assert deferred["action"] == "write"
+    assert deferred["next_step"] == (
+        "acquire-exact-scope-lease-or-select-an-observed-proposal-worktree"
+    )
     assert deferred["work_intent_id"] == "int_environment_coordination_defer"
     assert deferred["persistent_authority_required"] is False
     assert deferred["operation_executed"] is False
@@ -12290,7 +12295,8 @@ def test_coordination_deferrals_project_without_becoming_authority_escalations(
         "same-repository-action-prerequisite-and-requested-scope"
     )
     assert candidate["next_step"] == (
-        "select-or-create-an-observed-proposal-worktree"
+        "acquire-exact-scope-lease-or-"
+        "select-an-observed-proposal-worktree"
     )
     assert {
         reference["identity"] for reference in candidate["supporting_events"]
@@ -12324,7 +12330,8 @@ def test_coordination_deferrals_project_without_becoming_authority_escalations(
         "causal_claim"
     ] == "not-established"
     assert compact["coordination_deferral_candidates"][0]["next_step"] == (
-        "select-or-create-an-observed-proposal-worktree"
+        "acquire-exact-scope-lease-or-"
+        "select-an-observed-proposal-worktree"
     )
     assert compact["coordination_deferrals"][0][
         "later_eligibility_status"

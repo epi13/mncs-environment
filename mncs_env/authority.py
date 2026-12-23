@@ -930,7 +930,9 @@ def evaluate(
                     "authorization_basis": "session-writable-scope",
                     "coordination_status": "shared-checkout-needs-isolation-or-lease",
                     "persistent_authority_required": False,
-                    "next_step": "select-or-create-an-observed-proposal-worktree",
+                    "next_step": (
+                        "acquire-exact-scope-lease-or-select-an-observed-proposal-worktree"
+                    ),
                     "reason": f"{repo} is not an isolated proposal worktree (dirty/foreign/off-branch)"}
         return {"verdict": "allow",
                 "decision_domain": "eligibility",

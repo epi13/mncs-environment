@@ -3150,6 +3150,129 @@ class ClaimTests(unittest.TestCase):
                 )
             session.close()
 
+    def test_dirty_main_claim_lifecycle_allows_work_and_releases_for_next_session(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            projects = base / "projects"
+            repository_root = CapabilityTests._git_checkout(
+                projects / "mncs-compiler", "mncs-compiler", {"schema_version": 1},
+            )
+            (repository_root / "README.md").write_text(
+                "uncommitted main work\n", encoding="utf-8",
+            )
+            identity = workspace.verify_registered_checkout(
+                repository_root,
+                repository="mncs-compiler",
+                workspace_root=projects,
+            )
+            state = base / "state"
+            goal = {
+                "goal": "coordinate an exact dirty-main source change",
+                "repositories": ["mncs-compiler"],
+            }
+
+            def dirty_main_session() -> sessions.Session:
+                session = make_session(state, intent=goal)
+                session.snapshot["workspace"]["root"] = str(projects)
+                session.snapshot["workspace"]["repositories"] = [{
+                    "name": "mncs-compiler",
+                    "path": str(repository_root),
+                    "manifest_repository": "mncs-compiler",
+                    "branch": "main",
+                }]
+                session.snapshot["selected_checkouts"] = {"mncs-compiler": {
+                    **identity,
+                    "repository": "mncs-compiler",
+                    "source_ref": "current-working-checkout",
+                    "clean": False,
+                }}
+                session._save()
+                return session
+
+            scope = {
+                "kind": "worktree",
+                "checkout": str(repository_root),
+                "branch": "main",
+                "paths": ["README.md"],
+            }
+            dirty_facts = {"mncs-compiler": {
+                "path": str(repository_root),
+                "clean": False,
+                "main_branch": True,
+                "branch": "main",
+                "foreign_signals": ["dirty-tree"],
+            }}
+            first = dirty_main_session()
+            try:
+                deferred = first.check(
+                    action="write", target="mncs-compiler/README.md",
+                    repo_facts=dirty_facts, scope=scope,
+                )
+                self.assertEqual(deferred["verdict"], "defer", deferred)
+                self.assertEqual(
+                    deferred["next_step"],
+                    "acquire-exact-scope-lease-or-select-an-observed-proposal-worktree",
+                )
+                self.assertEqual(
+                    deferred["coordination_status"],
+                    "shared-checkout-needs-isolation-or-lease",
+                )
+
+                with self.assertRaises(claims.ClaimAdoptionRequired):
+                    first.acquire_claim(
+                        "mncs-compiler", scope=scope,
+                        reason="try an explicit lease on unknown dirty work",
+                    )
+                claim = first.acquire_claim(
+                    "mncs-compiler", scope=scope,
+                    basis=claims.BASIS_ADOPTION,
+                    reason="adopt and claim the exact dirty-main path for this session",
+                )
+                self.assertEqual(claim["status"], "held")
+                self.assertTrue(claim["provenance"]["adopted_dirty"])
+                allowed = first.check(
+                    action="write", target="mncs-compiler/README.md",
+                    repo_facts=dirty_facts, scope=scope,
+                )
+                self.assertEqual(allowed["verdict"], "allow", allowed)
+                self.assertEqual(
+                    allowed["coordination_status"], "scoped-mutation-lease-held",
+                )
+
+                completion = first.complete(
+                    outcome="completed",
+                    summary="release the exact dirty-main coordination lease",
+                    request_id="req_dirty_main_claim_completion",
+                )
+                self.assertEqual(completion["claims_released"], [claim["claim_id"]])
+                self.assertIsNone(completion["claims_release_error"])
+                self.assertEqual(claims.active_claims(first.store.read_claims()), {})
+                self.assertEqual((repository_root / "README.md").read_text(
+                    encoding="utf-8",
+                ), "uncommitted main work\n")
+            finally:
+                first.close()
+
+            second = dirty_main_session()
+            try:
+                replacement = second.acquire_claim(
+                    "mncs-compiler", scope=scope,
+                    basis=claims.BASIS_ADOPTION,
+                    reason="adopt and claim the exact dirty-main path after completion",
+                )
+                self.assertEqual(replacement["status"], "held")
+                self.assertEqual(replacement["session_id"], second.session_id)
+                self.assertGreater(replacement["version"], claim["version"])
+                self.assertEqual(replacement["scope"]["paths"], ["README.md"])
+                self.assertEqual(
+                    second.snapshot["claim_holders"]["mncs-compiler"][0]["claim_id"],
+                    replacement["claim_id"],
+                )
+            finally:
+                second.close()
+
     def test_dirty_checkout_requires_adoption(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             store = open_store(directory, "file")

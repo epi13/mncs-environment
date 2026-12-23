@@ -85,6 +85,10 @@ def test_scoped_delivery_uses_writable_rights_without_persistent_claim() -> None
             "scoped-mutation-lease" if action == "retire"
             else "isolated-worktree-or-exact-scope-lease"
         )
+        if action == "write":
+            assert decision["next_step"] == (
+                "acquire-exact-scope-lease-or-select-an-observed-proposal-worktree"
+            )
         assert "required_authorization" not in decision
         assert decision["persistent_authority_required"] is False
 

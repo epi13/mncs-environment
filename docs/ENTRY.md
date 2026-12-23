@@ -230,6 +230,22 @@ all live claim conflicts. When whole-checkout selection conflicts but the
 requested files are disjoint, a direct narrow claim can proceed if its exact
 registered checkout and paths pass Environment's checks.
 
+When a write preflight reports
+`shared-checkout-needs-isolation-or-lease`, its machine-readable `next_step`
+offers both `claims acquire` and an observed proposal worktree. Acquire a claim
+only for the exact registered worktree and preflight scope (`--paths` when the
+operation is path-scoped); when existing dirty or foreign work is intentionally
+retained, acknowledge it with `--adopt` (explicit-adoption basis). This records
+coordination ownership inside the session's existing writable repository and
+does not add repository authority, change the selected checkout, or clear
+unrelated dirty files. A proposal
+worktree requires the session-bound Control worktree preparation capability.
+If that capability is unavailable, use an exact claim only when the requested
+scope and current claim checks permit it. Selecting a checkout in a different
+repository still requires an exact owner-approved scope grant; an external
+approval rejection remains in force and must not be retried with a fabricated
+reference.
+
 When a campaign already has write authority for a repository, Control may bind
 one exact registered checkout in that same repository without a second
 per-campaign approval token. Environment rechecks the campaign's existing
