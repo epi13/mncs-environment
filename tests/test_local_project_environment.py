@@ -545,3 +545,18 @@ def test_capability_applicability_reports_git_requirement_on_local_project(tmp_p
     assert supported["applicability"]["status"] == "applicable"
     assert git_only["applicability"]["status"] == "inapplicable"
     assert capabilities.probe_availability(git_only)["availability"]["code"] == "provider-inapplicable"
+
+
+def test_claim_identity_without_git_field(tmp_path):
+    from mncs_env import claims
+    project = _registered_project(tmp_path)
+    definition, path = entry.select_definition(project / ".mncs" / "environment.json", None)
+    facts = entry.current_working_checkout(definition, path)
+    scope = dict(facts, kind="project", checkout=str(project))
+    legacy = claims.normalize_scope(scope, project.name)
+    del scope["git_common_directory_identity"]
+    current = claims.normalize_scope(scope, project.name)
+    assert current == legacy
+    assert claims.claim_identity(project.name, current) == claims.claim_identity(project.name, legacy)
+    with pytest.raises(ValueError):
+        claims.normalize_scope(dict(scope, git_common_directory_identity="foreign"), project.name)

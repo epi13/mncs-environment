@@ -1725,6 +1725,7 @@ def cmd_claims(args: argparse.Namespace) -> int:
                 except (TypeError, ValueError):
                     version = 0
                 copy["live"] = (str(record.get("claim_id", "")), version) in live_keys
+                copy["effective_status"] = claims_module.effective_status(copy)
                 annotated.append(copy)
             offset = 0 if args.offset is None else args.offset
             limit = 100 if args.limit is None else args.limit
@@ -1893,6 +1894,7 @@ def cmd_claims(args: argparse.Namespace) -> int:
                     str(record.get("claim_id", "")),
                     int(record.get("version", 0)),
                 ) in live_keys
+                copy["effective_status"] = claims_module.effective_status(copy)
                 annotated.append(copy)
             out(annotated)
             return 0
@@ -1918,6 +1920,7 @@ def cmd_claims(args: argparse.Namespace) -> int:
             except (TypeError, ValueError):
                 version = 0
             copy["live"] = (str(record.get("claim_id", "")), version) in live_keys
+            copy["effective_status"] = claims_module.effective_status(copy)
             current_claims.append(copy)
         offset = 0 if args.offset is None else args.offset
         limit = 25 if args.limit is None else args.limit
@@ -1935,6 +1938,7 @@ def cmd_claims(args: argparse.Namespace) -> int:
                 "live_count": sum(
                     1 for record in current_claims if record.get("live") is True
                 ),
+                "expired_count": sum(item["effective_status"] == "expired" for item in current_claims),
                 "history_record_count": len(records),
                 "history_status": "omitted; use --history",
                 "next_offset": (

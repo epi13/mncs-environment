@@ -89,3 +89,10 @@ def event_id(session_id: str, sequence: int, event_type: str, payload_digest: st
             "payload": payload_digest,
         }
     )
+
+
+def local_project_resource(repository: str, project_identity: str) -> str:
+    """Stable registration key, independent of checkout location and tree content."""
+    return "local-project:" + digest_hex({
+        "repository": repository, "project_identity": project_identity,
+    })

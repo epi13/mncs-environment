@@ -879,6 +879,24 @@ class ClaimDiscoveryTests(RecoveryFixture):
         self.assertEqual(stderr.getvalue(), "")
         return json.loads(stdout.getvalue())
 
+    def test_expired_lease_projection_preserves_record(self):
+        c = claims.acquire(self.store, repository="r", session_id="ses_owner",
+                           consumer_id="agent", basis=claims.BASIS_EXPLICIT, reason="test")
+        future = datetime.now(timezone.utc) + timedelta(days=2)
+        with mock.patch.object(claims, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = future
+            args = cli.build_parser().parse_args([
+                "--persistence", "file", "--state-dir", self.temp.name, "claims", "ses_reader",
+            ])
+            with mock.patch.object(cli, "out") as output:
+                self.assertEqual(cli.cmd_claims(args), 0)
+            page = output.call_args.args[0]
+        self.assertEqual(page["expired_count"], 1)
+        self.assertEqual(page["live_count"], 0)
+        self.assertEqual(page["claims"][0]["effective_status"], "expired")
+        self.assertEqual(page["claims"][0]["status"], "held")
+        self.assertEqual(page["claims"][0]["version"], c["version"])
+
     def test_default_claim_discovery_returns_bounded_current_state(self):
         current = claims.acquire(
             self.store, repository="r", session_id="ses_owner_0",

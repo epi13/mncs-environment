@@ -31,7 +31,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .identity import digest_hex
+from .identity import digest_hex, local_project_resource
 
 SCHEMA = "mncs.environment.workspace-claim/2"
 LEGACY_SCHEMA = "mncs.environment.workspace-claim/1"
@@ -215,9 +215,14 @@ def normalize_scope(scope: dict[str, Any] | None, repository: str) -> dict[str, 
         if kind == "project" and any(
             not isinstance(result.get(key), str) or not result[key]
             for key in ("project_identity", "content_digest", "checkout_identity",
-                        "git_common_directory_identity", "manifest_identity")
+                        "manifest_identity")
         ):
             raise ValueError("project scope needs complete registration and content identity")
+        if kind == "project":
+            # Preserve the stored /2 wire key without requiring Git-shaped input.
+            resource = local_project_resource(repository, result["project_identity"])
+            if result.setdefault("git_common_directory_identity", resource) != resource:
+                raise ValueError("project scope conflicts with its registered identity")
         if kind == "project" and not result["content_digest"].startswith("sha256:"):
             raise ValueError("project scope content_digest must be a SHA-256 tree identity")
     return result
@@ -401,8 +406,16 @@ def latest_record_for(
 def active_claims(all_records: list[dict[str, Any]], *,
                   now: datetime | None = None) -> dict[str, dict[str, Any]]:
     """Latest live record per claim identity; released/expired drop out."""
+    moment = now or datetime.now(timezone.utc)
     return {key: record for key, record in _latest_by_identity(all_records).items()
-            if _alive(record, now)}
+            if _alive(record, moment)}
+
+
+def effective_status(record: dict[str, Any]) -> str:
+    """Project a current claim with its already observed liveness, preserving history."""
+    if record.get("status") == "held" and record.get("live") is False:
+        return "expired" if _effective_expiry(record) is not None else "unknown"
+    return record.get("status") or "unknown"
 
 
 def read_latest_records(store) -> list[dict[str, Any]]:

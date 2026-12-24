@@ -926,11 +926,21 @@ def evaluate(
                 decision["canonical_governance"] = canonical_decision
             return decision
         basis = "canonical-governance" if canonical_authorized else "session-writable-scope"
+        # An absolute checkout must use its own observation, never the
+        # cleanliness of a different checkout registered under the same repo.
+        exact_main = target == repo
+        if target_checkout is not None and action in {"write", "mutate"}:
+            facts = target_checkout[1]
+            exact_main = (
+                target == os.path.normpath(facts["path"])
+                and facts.get("version_control") != "none"
+                and _worktree_scope_matches_observation(requested, repo, repo_facts)
+            )
         pristine = bool(
             facts.get("clean")
             and facts.get("main_branch")
             and not facts.get("foreign_signals")
-            and (canonical_authorized or target in context.get("writable", []))
+            and (canonical_authorized or (exact_main and writable_scope_present))
         )
         if not owned and not pristine:
             if scoped_own_claim is not None:

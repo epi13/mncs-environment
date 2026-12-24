@@ -307,3 +307,23 @@ No signed verdict can remove an existing protected scope or coordination block.
 See mncs-rights-provenance/docs/signed-provider.md for provisioning and the
 replica format. The provider extra is needed for this binding and its signed
 integration test. Agents cannot supply this setting through work intent.
+
+### Participant and resource continuity
+
+Control supplies the authenticated principal. A consumer label alone cannot
+resume another principal's campaign. A new principal needs the current
+owner's receiver-bound handoff. Existing claims retain their recorded history.
+
+For registered non-Git project scopes, supply the project, manifest, checkout
+and content identities. Environment derives the existing /2 compatibility
+field git_common_directory_identity from repository and project identity.
+A contradictory value is rejected. Content changes do not rename the resource.
+
+For current claim queries, read effective_status alongside live. A recorded
+held lease can be expired or have an unknown deadline. The current page
+reports expired_count across all pages. No release event is synthesized.
+
+An absolute, observed clean main checkout root uses the resolved repository's
+write scope for local write/mutate eligibility. A different checkout's clean
+state cannot establish eligibility. Integration and retirement keep their
+own exact-scope checks.

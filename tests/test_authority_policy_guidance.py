@@ -530,3 +530,19 @@ def test_authority_cli_rejects_malformed_explicit_scope_before_opening_session()
     open_session.assert_not_called()
     failure.assert_called_once()
     assert "JSON object" in failure.call_args.args[0]
+
+
+def test_absolute_clean_main_uses_exact_checkout_observation():
+    repo = "mncs-environment"
+    root = "/workspace/" + repo
+    facts = {repo: {"path": root, "repository": repo, "branch": "main",
+                    "clean": True, "main_branch": True, "foreign_signals": []}}
+    def check(target, **changes):
+        return authority.evaluate({**_context(), **changes}, action="write",
+                                  session_id="ses_test", target=target, repo_facts=facts)["verdict"]
+    assert check(repo) == check(root) == "allow"
+    assert check(root, writable=[]) == "deny"
+    assert check(root, protected_repositories=[repo]) == "deny"
+    facts["alias"] = {**facts[repo], "path": "/other", "clean": False}
+    assert check("/other") == "defer"
+    assert check(root + "/unobserved") != "allow"

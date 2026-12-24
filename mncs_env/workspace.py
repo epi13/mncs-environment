@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from .identity import digest_hex
+from .identity import digest_hex, local_project_resource
 
 GIT_TIMEOUT_SECONDS = 3
 MAX_PORCELAIN_LINES = 200
@@ -785,10 +785,7 @@ def verify_registered_local_project(
             "project_identity": registration["identity"],
             "observed_path": observed_path,
         }),
-        "git_common_directory_identity": "local-project:" + digest_hex({
-            "repository": actual_repository,
-            "project_identity": registration["identity"],
-        }),
+        "git_common_directory_identity": local_project_resource(actual_repository, registration["identity"]),
         "observed_path": observed_path,
         **tree,
     }
@@ -1350,10 +1347,7 @@ def repository_checkout_identity(
                 diagnostics={"code": "local-project-identity-mismatch",
                              "path": str(resolved), "repository": repository},
             )
-        common_identity = "local-project:" + digest_hex({
-            "repository": repository,
-            "project_identity": registration["identity"],
-        })
+        common_identity = local_project_resource(repository, registration["identity"])
         return {
             "checkout_identity": "local-checkout:" + digest_hex({
                 "repository": repository,
