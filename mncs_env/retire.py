@@ -524,14 +524,23 @@ def canonical_resolves(repo: Path, canonical: str) -> bool:
     return completed.returncode == 0
 
 
+def _canonical_repo_name(repo: Path) -> str:
+    """Resolve canonical repository name (.mncs/project.json['repository'] or dirname)."""
+    from .identity import canonical_repository_name
+
+    return canonical_repository_name(repo, repo.name)
+
+
 def _repo_claims(claim_records: list[dict[str, Any]], repository: str,
                  requesting_session: str | None) -> list[dict[str, Any]]:
     """Live claims on ``repository`` held by sessions other than the requester."""
     from . import claims as claims_module
+    from .identity import canonical_repo_key
 
+    target_key = canonical_repo_key(repository)
     live = claims_module.active_claims(claim_records)
     return [record for record in live.values()
-            if str(record.get("repository", "")) == repository
+            if canonical_repo_key(str(record.get("repository", ""))) == target_key
             and str(record.get("session_id", "")) != (requesting_session or "\0")]
 
 
@@ -641,7 +650,7 @@ def branch_assessment(repo: Path, branch: str, *, canonical: str = DEFAULT_CANON
     if not topology["retireable"]:
         return topology
     blockers = _branch_claims(
-        _repo_claims(claim_records or [], repo.name, requesting_session), branch,
+        _repo_claims(claim_records or [], _canonical_repo_name(repo), requesting_session), branch,
     )
     if blockers:
         holders = sorted({str(item.get("consumer_id", "?")) for item in blockers})
@@ -755,7 +764,7 @@ def _assess_registered_worktree(
         if not topology["retireable"]:
             return {"retireable": False,
                     "reason": f"attached branch {branch}: {topology['reason']}"}
-    blockers = _repo_claims(claim_records, repo.name, requesting_session)
+    blockers = _repo_claims(claim_records, _canonical_repo_name(repo), requesting_session)
     if _checkout_claimed(blockers, target):
         holders = sorted({str(item.get("consumer_id", "?")) for item in blockers})
         return {"retireable": False,
@@ -1208,7 +1217,7 @@ def inventory_repository(
     repo = Path(repo).resolve()
     _ensure_repo(repo)
     records = claim_records or []
-    repository_claims = _repo_claims(records, repo.name, None)
+    repository_claims = _repo_claims(records, _canonical_repo_name(repo), None)
     branches = local_branches(repo)
     rows = _execution_worktrees(
         repo, sandbox_root=sandbox_root, execution_root=execution_root,

@@ -104,12 +104,24 @@ def build_context(
     return context
 
 
+def _repo_matches(left: Any, right: Any) -> bool:
+    if not isinstance(left, str) or not isinstance(right, str):
+        return False
+    return left.strip().casefold() == right.strip().casefold()
+
+
 def _holder_list(holders: dict[str, Any], repo: str) -> list[dict[str, Any]]:
-    """Normalize repo holders to [{session_id, scope}] (accepts legacy strings)."""
-    raw = (holders or {}).get(repo)
-    if raw is None:
+    """Normalize repo holders to [{session_id, scope}] (accepts legacy strings and alias casing)."""
+    items: list[Any] = []
+    seen_keys: set[str] = set()
+    for key, raw in (holders or {}).items():
+        if key == repo or _repo_matches(key, repo):
+            if key in seen_keys or raw is None:
+                continue
+            seen_keys.add(key)
+            items.extend(raw if isinstance(raw, list) else [raw])
+    if not items:
         return []
-    items = raw if isinstance(raw, list) else [raw]
     normalized = []
     for item in items:
         if isinstance(item, str):
@@ -489,7 +501,7 @@ def evaluate(
             "verdict": "deny",
             "reason": "absolute integration target must identify an observed checkout root",
         }
-    if (action in MUTATING_ACTIONS or action in ("merge", "publish")) \
+    if (action in MUTATING_ACTIONS or action in ("merge", "publish", "delete")) \
             and os.path.isabs(target) and scope is not None:
         scope_kind = scope.get("kind", "repository")
         if scope_kind not in {"repository", "worktree", "project"}:
@@ -522,7 +534,7 @@ def evaluate(
     if action in MUTATING_ACTIONS or action in ("publish", "merge", "verify"):
         fence = next((item for item in context.get("claim_fences", [])
                       if isinstance(item, dict)
-                      and item.get("repository") == repo), None)
+                      and _repo_matches(item.get("repository"), repo)), None)
         if fence is not None:
             return {
                 "verdict": "deny",
@@ -531,7 +543,7 @@ def evaluate(
                     f"{fence.get('fencing_generation')} superseded this session"
                 ),
             }
-    if repo in context.get("protected_repositories", []) and action in (
+    if any(_repo_matches(p, repo) for p in context.get("protected_repositories", [])) and action in (
         "write",
         "mutate",
         "merge",
@@ -596,7 +608,9 @@ def evaluate(
                 "canonical_governance": canonical_decision,
             }
         canonical_authorized = canonical_decision["verdict"] == "pass"
-    writable_scope_present = repo in context.get("writable", [])
+    writable_scope_present = any(
+        _repo_matches(w, repo) for w in context.get("writable", [])
+    )
     proposal_only_write = (
         action in {"write", "mutate"}
         and proposal_worktree
@@ -928,11 +942,11 @@ def evaluate(
         basis = "canonical-governance" if canonical_authorized else "session-writable-scope"
         # An absolute checkout must use its own observation, never the
         # cleanliness of a different checkout registered under the same repo.
-        exact_main = target == repo
-        if target_checkout is not None and action in {"write", "mutate"}:
+        exact_main = _repo_matches(target, repo)
+        if target_checkout is not None and action in {"write", "mutate", "execute"}:
             facts = target_checkout[1]
             exact_main = (
-                target == os.path.normpath(facts["path"])
+                os.path.normpath(target) == os.path.normpath(str(facts.get("path", "")))
                 and facts.get("version_control") != "none"
                 and _worktree_scope_matches_observation(requested, repo, repo_facts)
             )
@@ -1057,7 +1071,7 @@ def evaluate(
 
 def _covers(held: dict[str, Any], requested: dict[str, Any]) -> bool:
     """True when a held scope contains the requested scope."""
-    if held.get("repository") != requested.get("repository"):
+    if not _repo_matches(held.get("repository"), requested.get("repository")):
         return False
     if held.get("kind") == "repository":
         return True
@@ -1069,6 +1083,7 @@ def _covers(held: dict[str, Any], requested: dict[str, Any]) -> bool:
         return False
     for key in (
         "git_common_directory_identity", "checkout_identity", "manifest_identity",
+        "project_identity", "version_control",
     ):
         wanted_identity = requested.get(key)
         if wanted_identity is not None and held.get(key) != wanted_identity:

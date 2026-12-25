@@ -219,8 +219,14 @@ def normalize_scope(scope: dict[str, Any] | None, repository: str) -> dict[str, 
         ):
             raise ValueError("project scope needs complete registration and content identity")
         if kind == "project":
-            # Preserve the stored /2 wire key without requiring Git-shaped input.
+            # Support non-Git `resource_identity` cleanly alongside legacy wire key.
             resource = local_project_resource(repository, result["project_identity"])
+            supplied_resource = scope.get("resource_identity")
+            if supplied_resource is not None:
+                if not isinstance(supplied_resource, str) or supplied_resource != resource:
+                    raise ValueError("project scope resource_identity conflicts with its registered identity")
+            result["resource_identity"] = resource
+            # Preserve the stored /2 wire key without requiring Git-shaped input.
             if result.setdefault("git_common_directory_identity", resource) != resource:
                 raise ValueError("project scope conflicts with its registered identity")
         if kind == "project" and not result["content_digest"].startswith("sha256:"):
@@ -317,7 +323,9 @@ def scopes_conflict(left: dict[str, Any], right: dict[str, Any]) -> str | None:
     retain the conservative shared-branch conflict. Detached worktrees have
     private HEADs and no shared branch ref.
     """
-    if left.get("repository") != right.get("repository"):
+    left_repo = str(left.get("repository") or "").strip().casefold()
+    right_repo = str(right.get("repository") or "").strip().casefold()
+    if not left_repo or left_repo != right_repo:
         return None
     if left.get("kind") == "repository" or right.get("kind") == "repository":
         return "repository-wide scope overlaps every checkout"
@@ -1216,12 +1224,13 @@ def acquire(
     if resolved["kind"] in {"worktree", "project"}:
         from pathlib import Path
         checkout = Path(str(resolved["checkout"]))
+        scope_label = resolved["kind"]
         if workspace_root and workspace_root not in ("", "."):
             root = Path(workspace_root).resolve()
             if root not in (checkout.resolve(), *checkout.resolve().parents):
-                raise ValueError("worktree checkout escapes the workspace root")
+                raise ValueError(f"{scope_label} checkout escapes the workspace root")
         if not checkout.is_dir():
-            raise ValueError(f"worktree checkout {checkout} is not a directory")
+            raise ValueError(f"{scope_label} checkout {checkout} is not a directory")
     if request_id is not None and (
         not isinstance(request_id, str) or not request_id
         or len(request_id) > 160 or "\x00" in request_id

@@ -1025,6 +1025,7 @@ def cmd_invoke(args: argparse.Namespace) -> int:
                 timeout_seconds=args.timeout,
                 output_limit_bytes=args.output_limit_bytes,
                 input_artifacts=input_artifacts,
+                dry_run=bool(getattr(args, "dry_run", False)),
                 request_surface=(
                     invocation_context_module.SESSION_INVOKE_REQUEST_SURFACE
                 ),
@@ -2990,6 +2991,10 @@ def build_parser() -> argparse.ArgumentParser:
     scope_grant.set_defaults(func=cmd_scope_grant)
 
     invoke = session_parser("invoke", "invoke a bound capability")
+    invoke.add_argument(
+        "--dry-run", action="store_true", default=False,
+        help="plan and verify invocation and effect admission without spawning or mutating state",
+    )
     invoke.add_argument(
         "--effect-repository", default=None,
         help="selected repository whose checkout is the provider's mutation target",

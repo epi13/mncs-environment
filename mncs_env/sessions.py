@@ -5841,6 +5841,23 @@ class Session:
         workspace["selected_checkouts"] = merged
         self.snapshot["intent"] = updated_intent
         self.snapshot["selected_checkouts"] = merged
+        session_worktrees = list(self.snapshot.get("session_worktrees", []))
+        for repo_name, facts in selected_facts.items():
+            wt_path = str((workspace_root / str(facts["path"])).resolve())
+            repo_root = str((workspace_root / repo_name).resolve())
+            if not any(
+                isinstance(w, dict) and w.get("checkout") == wt_path
+                for w in session_worktrees
+            ):
+                session_worktrees.append({
+                    "repository": repo_name,
+                    "repository_root": repo_root,
+                    "checkout": wt_path,
+                    "branch": facts.get("branch"),
+                    "created_by_session": self.session_id,
+                    "canonical_ref": "main",
+                })
+        self.snapshot["session_worktrees"] = session_worktrees
         self.snapshot["workspace"] = workspace
         self.snapshot["repo_facts"] = _repo_facts(workspace)
         self.snapshot["authority"] = authority_module.build_context(
@@ -5914,6 +5931,7 @@ class Session:
         repo_facts: dict[str, dict[str, Any]] | None = None,
         scope: dict[str, Any] | None = None,
         proposal_preflight: bool = False,
+        record_events: bool = True,
     ) -> dict[str, Any]:
         """Evaluate eligibility; explicit proposal preflights refresh exact worktrees.
 
@@ -6291,25 +6309,19 @@ class Session:
                 fresh_facts = _repo_facts({"repositories": [record]})
                 fresh_facts[repository]["repository"] = repository
                 observed_facts = {**observed_facts, **fresh_facts}
-        verdict = authority_module.evaluate(
+        from . import relational as relational_module
+
+        verdict = relational_module.evaluate_authority(
             self.effective_authority(),
             action=action,
             target=target,
             session_id=self.session_id,
+            participant=self.snapshot.get("authenticated_principal_id"),
+            repository=repository,
             claims=self.snapshot.get("claim_holders", {}),
             repo_facts=observed_facts,
             scope=normalized_scope,
         )
-        provider_path = os.environ.get("MNCS_RELATIONS_CONFIG")
-        if (provider_path is not None and verdict["verdict"] == "allow"
-                and action in (*authority_module.MUTATING_ACTIONS, "delete", "merge",
-                               "publish", "delegate", "verify")):
-            from .relational import constrain
-            verdict = constrain(
-                verdict, provider_path, self.snapshot.get("authenticated_principal_id"),
-                self.session_id, repository, observed_facts.get(repository, {}),
-                target, action, normalized_scope,
-            )
         claim_conflict = verdict.get("claim_conflict")
         if isinstance(claim_conflict, dict):
             blocker = claim_conflict.get("blocking_claim")
@@ -6374,6 +6386,8 @@ class Session:
                     ),
                     "claim_mutated": False,
                 }
+        if not record_events:
+            return verdict
         if verdict["verdict"] == "deny":
             denial = {
                 "action": action,
@@ -6968,60 +6982,144 @@ class Session:
             scope["branch"] = branch
         return provider, scope, selected_checkout is not None
 
+    def _plan_invocation(
+        self,
+        capability: str,
+        argv: list[str] | None = None,
+        *,
+        cwd: str | Path | None = None,
+        effect_target: dict[str, Any] | None = None,
+        input_artifacts: list[dict[str, Any]] | None = None,
+        output_limit_bytes: int | None = None,
+        revalidate: bool = False,
+        record_events: bool = True,
+    ) -> dict[str, Any]:
+        """Unified admission and resolution planner shared by `capability_preflight`
+        and `invoke --dry-run` (Phase V-B).
+
+        Performs no provider execution, claim mutation, or scope expansion.
+        Live execution still re-checks under its execution lock boundary.
+        """
+        binding = capabilities_module.probe_availability(self._binding(capability))
+        if revalidate and binding.get("availability", {}).get("status") != "available":
+            self.revalidate()
+            binding = capabilities_module.probe_availability(self._binding(capability))
+        required = authority_module.required_action_for_effects(binding.get("effects", ["read"]))
+        plan: dict[str, Any] = {
+            "session_id": self.session_id,
+            "binding_id": binding.get("binding_id"),
+            "capability": binding["capability"],
+            "observed_at": utcnow(),
+            "observation": "advisory; live admission required at execution",
+            "authorizes_execution": False,
+            "effects": binding.get("effects", ["read"]),
+            "required_action": required,
+            "availability": binding.get("availability"),
+            "workspace_root": self.snapshot.get("workspace", {}).get("root"),
+            "provider_root": binding.get("provider_root"),
+            "authority_path": "canonical-relational",
+        }
+        if argv is not None:
+            plan["argv"] = list(argv)
+        if cwd is not None:
+            plan["cwd"] = str(cwd)
+        typed = binding.get("provenance", {}).get("consumed_typed_execution_dependency")
+        if isinstance(typed, dict) and (
+            not isinstance(effect_target, dict)
+            or effect_target.get("repository") != typed.get("effect_target_repository")
+        ):
+            return {
+                **plan,
+                "status": "context-required",
+                "admitted": False,
+                "required_effect_repository": typed.get("effect_target_repository"),
+                "next_step": "supply the declared effect repository from the selected session",
+            }
+        try:
+            if output_limit_bytes is not None:
+                capabilities_module.validate_output_limit_bytes(output_limit_bytes)
+            if input_artifacts:
+                self._read_provider_input_artifacts(input_artifacts)
+            invocation = self.check(
+                action="invoke", target=capability, record_events=record_events,
+            )
+            plan["invocation_admission"] = invocation
+            if required != "read":
+                if effect_target is not None:
+                    repository, scope = self._admit_effect_target(capability, effect_target)
+                    selected = self.snapshot.get("selected_checkouts", {}).get(repository, {})
+                    root = Path(str(plan["workspace_root"]))
+                    selected_path = selected.get("path")
+                    if selected_path:
+                        sp = Path(str(selected_path))
+                        resolved_selected = str(
+                            (sp if sp.is_absolute() else (root / sp)).resolve()
+                        )
+                        selected_target = resolved_selected == scope["checkout"]
+                    else:
+                        selected_target = False
+                else:
+                    repository, scope, selected_target = self._provider_effect_scope(binding)
+                plan["effect_repository"] = repository
+                plan["effect_scope"] = scope
+                plan["effect_admission"] = self.check(
+                    action=required,
+                    target=repository,
+                    scope=None if selected_target else scope,
+                    record_events=record_events,
+                )
+            else:
+                try:
+                    repository, scope, _ = self._provider_effect_scope(binding)
+                    plan["effect_repository"] = repository
+                    plan["effect_scope"] = scope
+                except (LifecycleError, ValueError, workspace_module.WorkspaceResolutionError):
+                    pass
+            checks = [invocation, plan.get("effect_admission", invocation)]
+            admitted = (
+                all(c.get("verdict") == "allow" for c in checks)
+                and binding.get("availability", {}).get("status") == "available"
+            )
+            plan["admitted"] = admitted
+            plan["status"] = "requirements-observed" if admitted else "requirements-unmet"
+        except (
+            AuthorityDenied,
+            LifecycleError,
+            ValueError,
+            capabilities_module.CapabilityError,
+            invocation_artifacts_module.InvocationArtifactError,
+            workspace_module.WorkspaceResolutionError,
+        ) as error:
+            plan.update(
+                admitted=False,
+                status="context-unavailable",
+                reason=str(error),
+                next_step=(
+                    "select the registered provider checkout inside this workspace; "
+                    "inspect scope and claims"
+                ),
+            )
+        return plan
+
     def capability_preflight(self, capability: str, *,
                              effect_target: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Inspect one operation using existing checkout and authority checks.
+        """Inspect one operation using the unified admission planner.
 
         No provider execution, claim recovery, transfer or scope expansion.
         Authority checks retain their normal observation events. Availability
         is freshly probed; bindings/selection are the recorded session context.
         Execution must still refresh and recheck under its existing boundary.
         """
-        binding = capabilities_module.probe_availability(self._binding(capability))
-        required = authority_module.required_action_for_effects(binding.get("effects", ["read"]))
-        report = {
+        plan = self._plan_invocation(
+            capability,
+            effect_target=effect_target,
+            revalidate=False,
+            record_events=True,
+        )
+        return {
             "schema_version": "mncs.environment.capability-preflight/1",
-            "session_id": self.session_id, "binding_id": binding.get("binding_id"),
-            "capability": binding["capability"], "observed_at": utcnow(),
-            "observation": "advisory; live admission required at execution",
-            "authorizes_execution": False, "effects": binding.get("effects", ["read"]),
-            "required_action": required, "availability": binding.get("availability"),
-            "workspace_root": self.snapshot.get("workspace", {}).get("root"),
-            "provider_root": binding.get("provider_root"),
+            **plan,
         }
-        typed = binding.get("provenance", {}).get("consumed_typed_execution_dependency")
-        if isinstance(typed, dict) and (
-                not isinstance(effect_target, dict)
-                or effect_target.get("repository") != typed.get("effect_target_repository")):
-            return {**report, "status": "context-required",
-                    "required_effect_repository": typed.get("effect_target_repository"),
-                    "next_step": "supply the declared effect repository from the selected session"}
-        try:
-            invocation = self.check(action="invoke", target=capability)
-            report["invocation_admission"] = invocation
-            if required != "read":
-                if effect_target is not None:
-                    repository, scope = self._admit_effect_target(capability, effect_target)
-                    selected = self.snapshot.get("selected_checkouts", {}).get(repository, {})
-                    root = Path(str(report["workspace_root"]))
-                    selected_path = selected.get("path")
-                    selected_target = bool(selected_path) and str((root / selected_path).resolve()) == scope["checkout"]
-                else:
-                    repository, scope, selected_target = self._provider_effect_scope(binding)
-                report.update(effect_repository=repository, effect_scope=scope)
-                report["effect_admission"] = self.check(
-                    action=required, target=repository,
-                    scope=None if selected_target else scope)
-            checks = [invocation, report.get("effect_admission", invocation)]
-            report["status"] = (
-                "requirements-observed" if all(c.get("verdict") == "allow" for c in checks)
-                and binding.get("availability", {}).get("status") == "available"
-                else "requirements-unmet")
-        except (AuthorityDenied, LifecycleError, ValueError,
-                workspace_module.WorkspaceResolutionError) as error:
-            report.update(status="context-unavailable", reason=str(error),
-                          next_step="select the registered provider checkout inside this workspace; inspect scope and claims")
-        return report
 
     def _read_provider_input_artifacts(
         self, artifacts: list[dict[str, Any]] | None,
@@ -7100,6 +7198,26 @@ class Session:
 
     def invoke(self, capability: str, argv: list[str], **options) -> dict[str, Any]:
         """Observe an actual capability request without inferring private intent."""
+        if options.pop("dry_run", False):
+            plan = self._plan_invocation(
+                capability,
+                argv,
+                cwd=options.get("cwd"),
+                effect_target=options.get("effect_target"),
+                input_artifacts=options.get("input_artifacts"),
+                output_limit_bytes=options.get("output_limit_bytes"),
+                revalidate=False,
+                record_events=False,
+            )
+            admitted = bool(plan.get("admitted"))
+            return {
+                "schema_version": "mncs.environment.invoke-dry-run/1",
+                "dry_run": True,
+                "executed": False,
+                **plan,
+                "preflight_status": plan["status"],
+                "status": "ok" if admitted else plan["status"],
+            }
         # Ambient work already has owner-pass invocation/completion evidence.
         # Do not duplicate it as an agent-demand opportunity or accidentally
         # attach its helper calls to an enclosing consumer operation.
@@ -7291,7 +7409,7 @@ class Session:
                     required in authority_module.PROPOSAL_WORKTREE_ACTIONS
                     and operation_checkout_path is not None
                     and isinstance(effect_scope, dict)
-                    and effect_scope.get("kind") == "worktree"
+                    and effect_scope.get("kind") in {"worktree", "project"}
                     and isinstance(checked_effect_repository, str)
                     and isinstance(current_claim_state, dict)
                     and current_claim_state.get("recovery_verdict") == "recoverable"
@@ -8616,9 +8734,10 @@ class Session:
                     continue
                 owned_scope = record.get("scope")
                 if (not isinstance(owned_scope, dict)
-                        or owned_scope.get("kind") != "worktree"
+                        or owned_scope.get("kind") not in {"worktree", "project"}
                         or not isinstance(owned_scope.get("checkout"), str)
-                        or not isinstance(owned_scope.get("branch"), str)):
+                        or (owned_scope.get("kind") == "worktree"
+                            and not isinstance(owned_scope.get("branch"), str))):
                     continue
                 try:
                     anchor_facts = workspace_module.verify_registered_checkout(
@@ -11591,6 +11710,7 @@ class Session:
             f"session completed: {outcome}",
             request_id=completion_request_identity,
         )
+        worktree_retirement = self._auto_retire_session_worktrees()
         completion = {
             "outcome": outcome,
             "summary": summary,
@@ -11604,6 +11724,9 @@ class Session:
         }
         if self.snapshot.get("scratch_workspaces"):
             completion["scratch_cleanup"] = scratch_report
+        if (worktree_retirement["retired"] or worktree_retirement["retained"]
+                or worktree_retirement["errors"]):
+            completion["worktree_retirement"] = worktree_retirement
         self.snapshot["completion"] = completion
         self.snapshot.pop("completion_pending", None)
         events = self._log()
@@ -11626,6 +11749,156 @@ class Session:
             )
         self._save()
         return completion
+
+    def register_session_worktree(
+        self,
+        *,
+        repository: str,
+        repository_root: str | Path,
+        checkout: str | Path,
+        branch: str | None = None,
+        canonical_ref: str = "main",
+        ensure_relative_git_pointer: bool = False,
+    ) -> dict[str, Any]:
+        """Record a session-owned linked worktree eligible for clean merged auto-retirement."""
+        from . import retire as retire_module
+
+        repo_root = Path(repository_root).resolve()
+        wt_path = Path(checkout).resolve()
+        if ensure_relative_git_pointer:
+            git_file = wt_path / ".git"
+            if git_file.is_file():
+                text = git_file.read_text(encoding="utf-8").strip()
+                if text.startswith("gitdir:"):
+                    raw_target = text.split(":", 1)[1].strip()
+                    if os.path.isabs(raw_target):
+                        rel = os.path.relpath(raw_target, start=str(wt_path))
+                        git_file.write_text(f"gitdir: {rel}\n", encoding="utf-8")
+        target_state = None
+        try:
+            target_state = retire_module.retirement_target_state(
+                repo_root, worktree_path=wt_path,
+            )
+        except Exception:
+            target_state = None
+        entry = {
+            "repository": repository,
+            "repository_root": str(repo_root),
+            "checkout": str(wt_path),
+            "branch": branch,
+            "created_by_session": self.session_id,
+            "canonical_ref": canonical_ref,
+            "worktree_admin_identity": (
+                target_state.get("worktree_admin_identity")
+                if isinstance(target_state, dict) else None
+            ),
+        }
+        items = [
+            item for item in self.snapshot.get("session_worktrees", [])
+            if isinstance(item, dict) and item.get("checkout") != str(wt_path)
+        ]
+        items.append(entry)
+        self.snapshot["session_worktrees"] = items
+        self._save()
+        return entry
+
+    def _auto_retire_session_worktrees(self) -> dict[str, Any]:
+        """Retire ONLY clean, merged, unreferenced, session-owned linked worktrees.
+
+        Strictly preserves dirty worktrees, unmerged branches, active foreign
+        claims, main checkouts, and any checkout not created by this session.
+        Fail-soft: errors or retained worktrees never block session completion.
+        """
+        from . import retire as retire_module
+
+        entries = [
+            item for item in self.snapshot.get("session_worktrees", [])
+            if isinstance(item, dict)
+            and item.get("created_by_session") == self.session_id
+        ]
+        report: dict[str, Any] = {"retired": [], "retained": [], "errors": []}
+        if not entries:
+            return report
+        try:
+            claim_records = self.store.read_claims()
+        except Exception as error:
+            report["errors"].append(f"could not read claims: {error}")
+            return report
+        for entry in entries:
+            repo_root = Path(str(entry.get("repository_root", "")))
+            wt_path = Path(str(entry.get("checkout", "")))
+            canonical = str(entry.get("canonical_ref") or "main")
+            if not wt_path.exists():
+                continue
+            if not repo_root.is_dir():
+                report["retained"].append({
+                    "checkout": str(wt_path),
+                    "reason": "repository root unavailable",
+                })
+                continue
+            try:
+                assessment = retire_module.worktree_assessment(
+                    repo_root,
+                    wt_path,
+                    canonical=canonical,
+                    claim_records=claim_records,
+                    requesting_session=self.session_id,
+                )
+                if not assessment.get("retireable"):
+                    report["retained"].append({
+                        "checkout": str(wt_path),
+                        "repository": entry.get("repository"),
+                        "branch": entry.get("branch"),
+                        "reason": assessment.get("reason", "not retireable"),
+                    })
+                    continue
+                expected_admin = entry.get("worktree_admin_identity")
+                if isinstance(expected_admin, str) and expected_admin:
+                    live_state = retire_module.retirement_target_state(
+                        repo_root, worktree_path=wt_path,
+                    )
+                    if live_state.get("worktree_admin_identity") != expected_admin:
+                        report["retained"].append({
+                            "checkout": str(wt_path),
+                            "repository": entry.get("repository"),
+                            "reason": "worktree admin identity changed (path reuse fenced)",
+                        })
+                        continue
+                retire_module.retire_worktree(
+                    repo_root,
+                    wt_path,
+                    canonical=canonical,
+                    claim_records=claim_records,
+                    requesting_session=self.session_id,
+                )
+                retired_record: dict[str, Any] = {
+                    "checkout": str(wt_path),
+                    "repository": entry.get("repository"),
+                    "branch": entry.get("branch"),
+                    "reason": assessment.get("reason", "clean and merged"),
+                }
+                branch_name = entry.get("branch")
+                if isinstance(branch_name, str) and branch_name:
+                    b_assess = retire_module.branch_assessment(
+                        repo_root,
+                        branch_name,
+                        canonical=canonical,
+                        claim_records=claim_records,
+                        requesting_session=self.session_id,
+                    )
+                    if b_assess.get("retireable"):
+                        retire_module.retire_branch(
+                            repo_root,
+                            branch_name,
+                            canonical=canonical,
+                            claim_records=claim_records,
+                            requesting_session=self.session_id,
+                        )
+                        retired_record["branch_retired"] = True
+                report["retired"].append(retired_record)
+            except Exception as error:
+                report["errors"].append(f"{wt_path}: {error}")
+        return report
 
     def fail(self, *, reason: str) -> dict[str, Any]:
         if self.snapshot.get("lifecycle") not in (

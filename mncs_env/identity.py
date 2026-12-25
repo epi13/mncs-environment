@@ -96,3 +96,35 @@ def local_project_resource(repository: str, project_identity: str) -> str:
     return "local-project:" + digest_hex({
         "repository": repository, "project_identity": project_identity,
     })
+
+
+def canonical_repo_key(name: str | None) -> str:
+    """Case-folded canonical lookup key for repository/project alias matching."""
+    if not isinstance(name, str):
+        return ""
+    return name.strip().casefold()
+
+
+def canonical_repository_name(repo_path: Any, fallback: str = "") -> str:
+    """Resolve the canonical repository identifier for a checkout directory.
+
+    Prefers `.mncs/project.json["repository"]` when present so directory casing
+    (e.g. `MNCS-Commons`) and manifest repository names (`mncs-commons`) map to
+    one canonical authority identity.
+    """
+    from pathlib import Path
+
+    path = Path(repo_path) if repo_path is not None else None
+    if path is not None:
+        manifest = path / ".mncs" / "project.json"
+        try:
+            if manifest.is_file():
+                data = json.loads(manifest.read_text(encoding="utf-8"))
+                repo_val = data.get("repository") if isinstance(data, dict) else None
+                if isinstance(repo_val, str) and repo_val.strip():
+                    return repo_val.strip()
+        except (OSError, ValueError, TypeError):
+            pass
+        if not fallback:
+            return path.name
+    return fallback
