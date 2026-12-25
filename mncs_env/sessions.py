@@ -8743,7 +8743,7 @@ class Session:
                     anchor_facts = workspace_module.verify_registered_checkout(
                         owned_scope["checkout"],
                         repository=repository,
-                        expected_branch=owned_scope["branch"],
+                        expected_branch=owned_scope.get("branch"),
                     )
                 except workspace_module.WorkspaceResolutionError:
                     # Removed, replaced, or branch-mismatched worktrees are

@@ -1925,6 +1925,15 @@ def cmd_claims(args: argparse.Namespace) -> int:
             current_claims.append(copy)
         offset = 0 if args.offset is None else args.offset
         limit = 25 if args.limit is None else args.limit
+        projected_live_count = sum(1 for record in current_claims if record.get("live") is True)
+        projected_effective_held_count = sum(
+            1 for item in current_claims if item.get("effective_status") == "held"
+        )
+        stale_held_count = sum(
+            1 for item in current_claims if item.get("effective_status") == "expired"
+        )
+        if getattr(args, "live_only", False):
+            current_claims = [record for record in current_claims if record.get("live") is True]
         page = current_claims[offset:offset + limit]
         while True:
             response = {
@@ -1936,10 +1945,11 @@ def cmd_claims(args: argparse.Namespace) -> int:
                 "response_budget_truncated": len(page) < min(
                     limit, max(0, len(current_claims) - offset),
                 ),
-                "live_count": sum(
-                    1 for record in current_claims if record.get("live") is True
-                ),
-                "expired_count": sum(item["effective_status"] == "expired" for item in current_claims),
+                "live_count": projected_live_count,
+                "expired_count": stale_held_count if not getattr(args, "live_only", False) else 0,
+                "projected_effective_held_count": projected_effective_held_count,
+                "stale_held_count": stale_held_count if not getattr(args, "live_only", False) else 0,
+                "live_only": bool(getattr(args, "live_only", False)),
                 "history_record_count": len(records),
                 "history_status": "omitted; use --history",
                 "next_offset": (
@@ -3153,6 +3163,10 @@ def build_parser() -> argparse.ArgumentParser:
     claims.add_argument(
         "--history", action="store_true",
         help="read a bounded claim history page; versions are newest first within each claim",
+    )
+    claims.add_argument(
+        "--live-only", action="store_true",
+        help="filter the current-claims page to live unexpired claims only",
     )
     claims.add_argument("--offset", type=int, default=None,
                         help="claim page offset (default-current, --repository, or --history view)")
