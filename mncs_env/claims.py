@@ -579,14 +579,16 @@ def liveness(
     status = record.get("status")
     if status == "released":
         return "released"
+    if status == STATUS_SUPERSEDED:
+        return STATUS_SUPERSEDED
+    if status != "held":
+        return str(status)
     moment = now or datetime.now(timezone.utc)
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     expires = _effective_expiry(record)
     if expires is None or expires <= moment:
         return "expired"
-    if status != "held":
-        return str(status)
     seen = _activity_time(record, last_activity_at)
     if seen is None:
         return "stale"
@@ -787,6 +789,12 @@ def classify(record: dict[str, Any], owner: dict[str, Any] | None, *,
     if status == "released":
         return {**base, "verdict": "released", "freshness": None,
                 "reason": "claim was released; it blocks nothing"}
+    if status == STATUS_SUPERSEDED:
+        return {**base, "verdict": "superseded", "freshness": None,
+                "reason": "claim was superseded by recovery; it blocks nothing"}
+    if status != "held":
+        return {**base, "verdict": "not-recoverable", "freshness": None,
+                "reason": f"unrecognized claim status {status!r}; failing closed"}
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=timezone.utc)
     expires = _effective_expiry(record)
@@ -800,12 +808,6 @@ def classify(record: dict[str, Any], owner: dict[str, Any] | None, *,
         return {**base, "verdict": "expired", "freshness": None,
                 "reason": ("claim lease elapsed at its bounded maximum; it blocks nothing"
                            if bounded else "claim TTL elapsed; it blocks nothing")}
-    if status == STATUS_SUPERSEDED:
-        return {**base, "verdict": "superseded", "freshness": None,
-                "reason": "claim was superseded by recovery; it blocks nothing"}
-    if status != "held":
-        return {**base, "verdict": "not-recoverable", "freshness": None,
-                "reason": f"unrecognized claim status {status!r}; failing closed"}
     lifecycle = owner.get("lifecycle")
     if owner.get("error") and lifecycle not in TERMINAL_LIFECYCLES:
         return {**base, "verdict": "not-recoverable", "freshness": None,
