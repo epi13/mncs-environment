@@ -843,10 +843,87 @@ class EntryContractTests(unittest.TestCase):
         with entry.entry_lock(self.state, "file"):
             code, error = self.enter()
         self.assertEqual(code, 2)
-        self.assertEqual(error["diagnostics"]["code"], "entry-busy")
+        diagnostics = error["diagnostics"]
+        self.assertEqual(diagnostics["code"], "entry-busy")
+        self.assertEqual(diagnostics["backend"], "file")
+        self.assertFalse(diagnostics["publication_completed"])
+        self.assertGreaterEqual(diagnostics["waited_seconds"], diagnostics["wait_budget_seconds"])
         _, first = self.enter()
         _, second = self.enter()
         self.assertEqual(first["session_id"], second["session_id"])
+
+    def test_store_contention_and_read_only_calls_preserve_one_claim(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import closing
+        from mncs_env.session_store import open_store
+
+        self.authorize_fixture_writes()
+        self.ready()
+        code, context = self.enter(backend="store")
+        self.assertEqual(code, 0, context)
+        sid = context["session_id"]
+        code, claim = self.run_cli(
+            "claims", sid, "--acquire", "fixture", "--reason", "entry retry",
+            backend="store",
+        )
+        self.assertEqual(code, 0, claim)
+        with closing(open_store(self.state, "store")) as store:
+            with entry.entry_lock(self.state, "store"):
+                before = store.generation()
+                with self.assertRaises(entry.EntryError) as busy:
+                    with entry.entry_lock(self.state, "store", wait_seconds=0.025):
+                        self.fail("contended lock was acquired")
+                self.assertEqual(busy.exception.diagnostics["code"], "entry-busy")
+                self.assertFalse(busy.exception.diagnostics["publication_completed"])
+                for argv in (("status", sid), ("capabilities", sid, "--summary"),
+                             ("claims", sid, "--live-only")):
+                    code, result = self.run_cli(*argv, backend="store")
+                    self.assertEqual(code, 0, result)
+                    self.assertEqual(store.generation(), before)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                retries = [pool.submit(self.enter, backend="store") for _ in range(2)]
+                for retry in retries:
+                    code, response = retry.result()
+                    self.assertEqual(code, 0, response)
+                    self.assertTrue(response["entry"]["reused"])
+                    self.assertEqual(response["session_id"], sid)
+            self.assertEqual(store.list_sessions(), [sid])
+            self.assertEqual([row["claim_id"] for row in store.read_claims()],
+                             [claim["claim_id"]])
+        code, result = self.run_cli("complete", sid, "--outcome", "done", backend="store")
+        self.assertEqual(code, 0, result)
+        self.assertIn(claim["claim_id"], result["claims_released"])
+
+    def test_lost_first_snapshot_response_reuses_active_session(self):
+        from mncs_env.session_store import StoreSessionStore, open_store
+
+        self.ready()
+        original = StoreSessionStore.save_snapshot
+        published = []
+
+        def interrupt(store, session_id, snapshot):
+            original(store, session_id, snapshot)
+            published.append((session_id, snapshot["lifecycle"]))
+            raise InterruptedError("response lost after commit")
+
+        with mock.patch.object(StoreSessionStore, "save_snapshot", interrupt):
+            with self.assertRaises(InterruptedError):
+                entry.enter(
+                    definition=self.config, definition_path=self.definition,
+                    workspace_root=str(self.project), state_dir=self.state,
+                    consumer_id="agent", consumer_kind="agent", backend="store",
+                )
+        code, response = self.enter(backend="store")
+        self.assertEqual(code, 0, response)
+        self.assertTrue(response["entry"]["reused"])
+        self.assertEqual(published, [(response["session_id"], "active")])
+        self.assertGreater(response["entry"]["timing_ms"]["store_open"], 0)
+        store = open_store(self.state, "store")
+        try:
+            self.assertEqual(store.list_sessions(), [response["session_id"]])
+            self.assertFalse(store.read_claims())
+        finally:
+            store.close()
 
     def test_new_session_is_explicit_and_ambiguous_reuse_does_not_guess(self):
         self.ready()

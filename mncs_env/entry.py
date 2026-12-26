@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 import stat
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -167,8 +168,6 @@ def entry_lock(state_dir: Path | str, backend: str, *, wait_seconds: float = ENT
     lock is never seized or broken: after the budget expires the waiter
     reports entry-busy. Yields the seconds waited for remediation records.
     """
-    import time
-
     root = Path(state_dir).expanduser().resolve()
     lock_root = root / "store" if backend == "store" else root
     try:
@@ -209,11 +208,15 @@ def entry_lock(state_dir: Path | str, backend: str, *, wait_seconds: float = ENT
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except BlockingIOError as error:
-                if time.monotonic() - started >= wait_seconds:
+                waited = time.monotonic() - started
+                if waited >= wait_seconds:
                     raise EntryError("another entry or reconciliation is in progress; retry when it finishes",
                                      "entry-busy", state_dir=str(root),
+                                     backend=backend, waited_seconds=round(waited, 3),
+                                     wait_budget_seconds=wait_seconds,
+                                     publication_completed=False,
                                      next="retry the same command") from error
-                time.sleep(ENTRY_LOCK_POLL_SECONDS)
+                time.sleep(min(ENTRY_LOCK_POLL_SECONDS, wait_seconds - waited))
         try:
             yield {"waited_seconds": time.monotonic() - started}
         finally:
@@ -280,8 +283,8 @@ def _ambient_verification(session, definition: dict) -> dict | None:
                 "reused": False, "evidence": None,
                 "operation_status": "complete"}
     budget = knob.get("max_executions", verification.DEFAULT_MAX_EXECUTIONS)
-    if type(budget) is not int or budget < 1 or budget > verification.MAX_OBLIGATIONS:
-        raise EntryError("verification max_executions must be an integer between 1 and 32",
+    if type(budget) is not int or budget < 0 or budget > verification.MAX_OBLIGATIONS:
+        raise EntryError("verification max_executions must be an integer between 0 and 32",
                          "definition-invalid", next="fix the definition verification knob")
     outcome = verification.ambient_pass(session, max_executions=budget)
     if outcome["summary"].get("obligations", 0) == 0 and outcome["summary"].get("blockers", 0) == 0:
@@ -1070,12 +1073,10 @@ def _campaign_checkout_from_store(
         return working_checkout
     from . import selection
 
-    session_ids = selection.select(
-        store,
-        {"campaign_identity": campaign_id, "campaign_continuation": True},
-        lambda snapshot: (
-            snapshot.get("campaign", {}).get("identity") == campaign_id
-            and snapshot.get("authenticated_principal_id") == authenticated_principal_id
+    session_ids = selection.campaign_sessions(
+        store, campaign_id,
+        refine=lambda snapshot: (
+            snapshot.get("authenticated_principal_id") == authenticated_principal_id
             and snapshot.get("provenance", {}).get("definition_id") == definition_id
             and snapshot.get("workspace", {}).get("root") == str(workspace_root)
             and snapshot.get("lifecycle") in (
@@ -1525,14 +1526,7 @@ def _validate_campaign_identity(store, *, campaign_id: str,
         return
     from . import selection
 
-    live = selection.select(
-        store,
-        {"campaign_identity": campaign_id, "campaign_continuation": True},
-        lambda snapshot: (
-            (snapshot.get("campaign") or {}).get("identity") == campaign_id
-            and snapshot.get("lifecycle") not in ("completed", "failed")
-        ),
-    )
+    live = selection.campaign_sessions(store, campaign_id)
     if not live:
         return
     snapshots = {session_id: store.load_snapshot(session_id) or {}
@@ -1839,6 +1833,7 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
     ):
         raise EntryError("authenticated Environment principal is invalid", "principal-invalid")
     with entry_lock(state_dir, backend) as lock:
+        acquired_at = time.monotonic()
         lock_waited = float(lock.get("waited_seconds", 0.0))
         session = None
         from . import selection
@@ -1849,8 +1844,10 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
         store_package, store_runtime = (None, None)
         if backend == "store":
             store_package, store_runtime = _selected_store_binding(root, definition)
+        opening_at = time.monotonic()
         store = open_store(state_dir, backend, store_package_dir=store_package, store_runtime=store_runtime, defer_mutation=True)
         try:
+            opened_at = time.monotonic()
             upgraded = False
             pending_handoff = None
             selected_session_id = None
@@ -1940,7 +1937,7 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                         "principal_id": authenticated_principal_id,
                         "definition": definition_id,
                         "workspace": str(root),
-                        "campaign_discovery": True,
+                        "campaign_discovery": "all-checkouts",
                     }
                     discovered = selection.select(
                         store,
@@ -1949,11 +1946,13 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                             snapshot.get("provenance", {}).get("definition_id") == definition_id
                             and snapshot.get("workspace", {}).get("root") == str(root)
                             and snapshot.get("authenticated_principal_id") == authenticated_principal_id
-                            and _working_checkout_matches_snapshot(snapshot, working_checkout)
                             and snapshot.get("lifecycle") in (
                                 "active", "blocked", "waiting", "checkpointed", "abandoned"
                             )
                             and isinstance(snapshot.get("campaign", {}).get("identity"), str)
+                        ),
+                        refine=lambda snapshot: _working_checkout_matches_snapshot(
+                            snapshot, working_checkout,
                         ),
                     )
                     discovered_campaigns = {
@@ -2049,7 +2048,7 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                             "principal_id": authenticated_principal_id,
                             "work_intent_id": intent["identity"],
                             "workspace": str(root),
-                            "campaign_intent_discovery": True,
+                            "campaign_intent_discovery": "all-checkouts",
                         }
                         intent_sessions = selection.select(
                             store,
@@ -2061,7 +2060,6 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                                 == intent["identity"]
                                 and snapshot.get("workspace", {}).get("root")
                                 == str(root)
-                                and _working_checkout_matches_snapshot(snapshot, working_checkout)
                                 and snapshot.get("lifecycle") not in (
                                     "completed", "failed",
                                 )
@@ -2069,6 +2067,9 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                                     (snapshot.get("campaign") or {}).get("identity"),
                                     str,
                                 )
+                            ),
+                            refine=lambda snapshot: _working_checkout_matches_snapshot(
+                                snapshot, working_checkout,
                             ),
                         )
                         intent_campaigns = {
@@ -2099,7 +2100,7 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                         "recipient_principal_id": authenticated_principal_id,
                         "definition": definition_id,
                         "workspace": str(root),
-                        "pending_handoff_discovery": True,
+                        "pending_handoff_discovery": "all-checkouts",
                     }
                     pending_ids = selection.select(
                         store,
@@ -2107,13 +2108,15 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                         lambda snapshot: (
                             snapshot.get("provenance", {}).get("definition_id") == definition_id
                             and snapshot.get("workspace", {}).get("root") == str(root)
-                            and _working_checkout_matches_snapshot(snapshot, working_checkout)
                             and snapshot.get("lifecycle") == "handed_off"
                             and (
                                 isinstance(snapshot.get("pending_handoff_id"), str)
                                 or ("pending_handoff_id" not in snapshot
                                     and bool(snapshot.get("handoffs", [])))
                             )
+                        ),
+                        refine=lambda snapshot: _working_checkout_matches_snapshot(
+                            snapshot, working_checkout,
                         ),
                     )
                     addressed: list[tuple[str, str, dict, dict]] = []
@@ -2185,12 +2188,6 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                 checkout_claim_sessions = _active_checkout_claim_sessions(
                     store, working_checkout,
                 )
-                selector = ({'campaign_id': campaign_id,
-                             'principal_id': authenticated_principal_id,
-                             'definition': definition_id, 'workspace': str(root)}
-                            if authenticated_principal_id is not None else
-                            {'consumer': consumer_id, 'kind': consumer_kind,
-                             'definition': definition_id, 'workspace': str(root)})
                 def matches_snapshot(snapshot):
                     common = (
                         snapshot.get("provenance", {}).get("definition_id") == definition_id
@@ -2211,13 +2208,23 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                     return (common and lifecycle
                             and snapshot.get("consumer_id") == consumer_id
                             and snapshot.get("consumer_kind") == consumer_kind)
-                matches = selection.select(store, selector, matches_snapshot)
-                if authenticated_principal_id is not None:
-                    foreign_owner = selection.select(
-                        store,
-                        {"campaign_id": campaign_id, "definition": definition_id,
-                         "workspace": str(root), "principal_scope": "all"},
+                if authenticated_principal_id is None:
+                    matches = selection.select(
+                        store, {"entry_consumer": consumer_id, "kind": consumer_kind},
                         lambda snapshot: (
+                            snapshot.get("consumer_id") == consumer_id
+                            and snapshot.get("consumer_kind") == consumer_kind
+                            and snapshot.get("lifecycle") not in ("completed", "failed")
+                        ),
+                        refine=matches_snapshot,
+                    )
+                else:
+                    matches = selection.campaign_sessions(
+                        store, campaign_id, refine=matches_snapshot,
+                    )
+                    foreign_owner = selection.campaign_sessions(
+                        store, campaign_id,
+                        refine=lambda snapshot: (
                             snapshot.get("campaign", {}).get("identity") == campaign_id
                             and snapshot.get("provenance", {}).get("definition_id") == definition_id
                             and snapshot.get("workspace", {}).get("root") == str(root)
@@ -2337,11 +2344,9 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                     # A matching campaign identity that lacks an authenticated
                     # owner is not silently adopted. Existing label-based
                     # sessions remain inspectable and need an explicit handoff.
-                    unbound = selection.select(
-                        store,
-                        {"campaign_id": campaign_id, "definition": definition_id,
-                         "workspace": str(root), "principal_scope": "unbound"},
-                        lambda snapshot: (
+                    unbound = selection.campaign_sessions(
+                        store, campaign_id,
+                        refine=lambda snapshot: (
                             snapshot.get("campaign", {}).get("identity") == campaign_id
                             and snapshot.get("provenance", {}).get("definition_id") == definition_id
                             and snapshot.get("workspace", {}).get("root") == str(root)
@@ -2365,10 +2370,7 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                                                   consumer_id=consumer_id, consumer_kind=consumer_kind, backend=backend,
                                                   campaign_id=campaign_id,
                                                   authenticated_principal_id=authenticated_principal_id,
-                                                  store=store)
-                session.transition("resolving", "enter: resolving environment", save=False)
-                session.transition("ready", "environment resolved; capability readiness is reported separately", save=False)
-                session.transition("active", f"consumer {consumer_id} entered")
+                                                  store=store, activate_on_entry=True)
             elif authenticated_principal_id is not None:
                 if session.snapshot.get("authenticated_principal_id") != authenticated_principal_id:
                     raise EntryError("campaign continuation principal does not match",
@@ -2422,6 +2424,7 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                                   if error.code == "ambiguous-publication" else
                                   "select the authorized campaign identity once; subsequent entry will use this durable task selector"),
                         ) from error
+            ambient_at = time.monotonic()
             blocks, _trace = ambient_tick(session, definition, fresh=not reused,
                 upgraded=upgraded, lock_waited=lock_waited)
             remediation = blocks["doctor"]
@@ -2457,7 +2460,15 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                               ("family", "family")):
                 if blocks[name] is not None:
                     result[key] = blocks[name]
-            return context_budget.apply(session, result, budget)
+            result = context_budget.apply(session, result, budget)
+            result["entry"]["timing_ms"] = {
+                "lock_wait": round(lock_waited * 1000, 3),
+                "store_open": round((opened_at - opening_at) * 1000, 3),
+                "selection_and_session": round((ambient_at - opened_at) * 1000, 3),
+                "ambient_and_context": round((time.monotonic() - ambient_at) * 1000, 3),
+                "lock_held_to_response": round((time.monotonic() - acquired_at) * 1000, 3),
+            }
+            return result
         finally:
             if session is not None:
                 session.close()

@@ -46,6 +46,7 @@ def _valid_cache(cached, selector):
         isinstance(cached, dict)
         and cached.get('schema_version') == SCHEMA
         and cached.get('selector') == selector
+        and 'generation' in cached
         and (cached.get('generation') is None
              or (type(cached.get('generation')) is int
                  and cached['generation'] >= 0))
@@ -62,9 +63,26 @@ def _valid_cache(cached, selector):
     )
 
 
-def select(store, selector, matches, *, attempt=0):
+def campaign_sessions(store, campaign_id, *, refine=None):
+    """Index the entire live campaign, including foreign owners and checkouts."""
+    return select(
+        store, {'live_campaign': campaign_id},
+        lambda snapshot: (
+            (snapshot.get('campaign') or {}).get('identity') == campaign_id
+            and snapshot.get('lifecycle') not in ('completed', 'failed')
+        ),
+        refine=refine,
+    )
+
+
+def select(store, selector, matches, *, refine=None, attempt=0):
+    """Cache only stable membership. Re-evaluate caller-specific facts every time."""
+    def selected(snapshot):
+        return refine is None or refine(snapshot)
+
     if not callable(getattr(store, 'domain_bindings_at', None)):
-        return [sid for sid in store.list_sessions() if matches(store.load_snapshot(sid) or {})]
+        return [sid for sid in store.list_sessions()
+                if matches(snapshot := store.load_snapshot(sid) or {}) and selected(snapshot)]
 
     identity = 'entry:index/' + digest_hex(selector, length=64)
     row = projection_store.read_row(store, identity)
@@ -83,11 +101,20 @@ def select(store, selector, matches, *, attempt=0):
         incremental = False
         observed_generation = None
 
+    if valid and incremental and (
+        cached['generation'] is None or cached['generation'] > observed_generation
+    ):
+        # A cursor from another generation history cannot exclude candidates.
+        valid = False
     old = cached.get('heads', {}) if valid else {}
-    heads = None
+    # Reading the projection row normally populated this exact directory.
+    # Avoid comparing two full Store generations for each selector when
+    # the verified snapshot revisions are already available in memory.
+    cached_heads = getattr(store, 'cached_session_heads', None)
+    heads = (cached_heads(observed_generation)
+             if callable(cached_heads) and observed_generation is not None else None)
     rebuilt = not valid
-    if (valid and incremental and cached['generation'] is not None
-            and cached['generation'] <= observed_generation):
+    if heads is None and valid and incremental:
         if cached['generation'] == observed_generation:
             heads = dict(old)
             rebuilt = False
@@ -107,10 +134,6 @@ def select(store, selector, matches, *, attempt=0):
                 # is explicit pressure for a one-time canonical reindex.
                 heads = None
                 rebuilt = True
-    elif valid and incremental:
-        # A cache cursor from a Store generation newer than this selected
-        # backend cannot describe its current state.
-        rebuilt = True
 
     if heads is None:
         heads = _heads(store, observed_generation)
@@ -119,11 +142,14 @@ def select(store, selector, matches, *, attempt=0):
         raise ValueError('session selection exceeds bounded index')
 
     candidates = set(cached.get('matches', [])) & set(heads) if valid else set()
+    result = []
     for sid, sequence in heads.items():
         if not valid or old.get(sid) != sequence or sid in candidates:
             snapshot = store.load_snapshot(sid) or {}
             if matches(snapshot):
                 candidates.add(sid)
+                if selected(snapshot):
+                    result.append(sid)
             else:
                 candidates.discard(sid)
 
@@ -162,5 +188,5 @@ def select(store, selector, matches, *, attempt=0):
         except projection_store.ProjectionConflict:
             if attempt >= 3:
                 raise ValueError('session selection index advanced repeatedly; retry entry')
-            return select(store, selector, matches, attempt=attempt + 1)
-    return sorted(candidates)
+            return select(store, selector, matches, refine=refine, attempt=attempt + 1)
+    return sorted(result)

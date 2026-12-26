@@ -554,6 +554,20 @@ class StoreBackend:
                     cache.popitem(last=False)
         return directory
 
+    def cached_session_heads(self, generation: int) -> dict[str, int] | None:
+        """Reuse only an already verified directory for this exact handle and head."""
+        with self._cache_lock():
+            if getattr(self, "_binding_cache_store", None) is not self._store:
+                return None
+            directory = self._binding_directories.get(generation)
+            if directory is None:
+                return None
+            return {
+                sid: revisions[0][0]
+                for sid, revisions in directory.snapshot_revisions.items()
+                if revisions and revisions[0][0] >= 0
+            }
+
     def _is_not_current_store_error(self, error: Exception) -> bool:
         api = getattr(self, "_api", None)
         if api is not None and len(api) >= 3 and api[1] is not None and api[2] is not None:

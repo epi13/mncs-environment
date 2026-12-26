@@ -78,7 +78,17 @@ Related surfaces:
 - `mncs-env verify <session> --full` runs without epoch reuse and with
   the full execution budget.
 - Definition knob `verification.enabled: false` opts a definition out;
-  `verification.max_executions` (1-32, default 8) bounds ambient runs.
+  `verification.max_executions` (0–32, default 8) bounds ambient runs.
+
+For projects with long suites, set `"verification": {"max_executions": 0}`
+in the selected definition. Entry still measures the inputs, asks the Test
+provider for coherence decisions, and reports existing current evidence.
+It does not run queued suites. Deferred work has an `UNKNOWN` verdict and
+a `verify` next operation. Run `mncs-env verify <session>` for the usual
+execution budget or use `--only <id>` to select one obligation. The budget
+participates in the reuse epoch so a deferred result cannot replace an
+explicit execution. This setting limits suite count. It does not bound the
+time spent on discovery, fingerprinting, or the coherence provider.
 
 ## What the ambient pass refuses
 

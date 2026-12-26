@@ -123,9 +123,12 @@ def test_store_backend_stub_without_init_invalidates_when_store_reassigned():
     backend = StoreBackend.__new__(StoreBackend)
     backend._store = first
     assert backend.list_sessions() == ["ses_a"]
+    assert backend.cached_session_heads(7) == {"ses_a": 1}
+    assert backend.cached_session_heads(8) is None
     assert backend.read_snapshot("ses_a") == {"v": 1}
 
     backend._store = second
+    assert backend.cached_session_heads(7) is None
     assert backend.list_sessions() == ["ses_b"]
     assert backend.read_snapshot("ses_a") is None
     assert backend.read_snapshot("ses_b") == {"v": 2}
@@ -391,12 +394,12 @@ def test_session_lookup_does_not_scale_with_sessions_times_bindings(
         assert counts["fbo"] == 0
         assert counts["gbo"] == n_sessions
 
-        # And higher-level selection.select() only calls domain_bindings_at once for heads
+        # Selection reuses the same verified directory for the exact generation.
         selected = selection.select(
             store, "active-scale-test", lambda snap: snap.get("lifecycle") == "active"
         )
         assert len(selected) == n_sessions
-        assert counts["dba"] == 2  # 1 already cached directory + 1 selection._heads
+        assert counts["dba"] == 1
         assert counts["fbo"] == 0
         assert counts["gbo"] == 2 * n_sessions
     finally:

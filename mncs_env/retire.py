@@ -285,14 +285,14 @@ def _execution_worktrees(
     return rows
 
 
-def _worktree_admin_identity(
+def _worktree_admin_material(
     repo: Path,
     row: dict[str, Any],
     *,
     sandbox_root: Path | None = None,
     execution_root: Path | None = None,
-) -> str | None:
-    """Return a generation-sensitive identity for one linked checkout.
+) -> dict[str, Any] | None:
+    """Collect generation-sensitive identity material for one linked checkout.
 
     Git's administrative directory name identifies a worktree while it is
     registered. Device/inode facts fence a later checkout that reuses the same
@@ -334,7 +334,7 @@ def _worktree_admin_identity(
             return None
     except (OSError, UnicodeDecodeError, ValueError):
         return None
-    return digest_hex({
+    return {
         "repository_common_directory": str(common_path),
         "administrative_directory": admin_name,
         "admin_device": admin_stat.st_dev,
@@ -349,7 +349,7 @@ def _worktree_admin_identity(
         "branch": row.get("branch"),
         "head": row.get("head"),
         "detached": row.get("detached") is True,
-    })
+    }
 
 
 def main_worktree(repo: Path) -> Path | None:
@@ -975,10 +975,16 @@ def retirement_target_state(
                 "registered": False,
                 "identity": None,
             }
-        identity = _worktree_admin_identity(
+        material = _worktree_admin_material(
             repo, row, sandbox_root=sandbox_root, execution_root=execution_root,
         ) if exists else None
+        # Registration follows a session's own commits. A mutation request
+        # must additionally fence the exact HEAD observed at assessment.
+        identity = digest_hex(material) if material else None
+        registration = (digest_hex({k: v for k, v in material.items() if k != "head"})
+                        if material else None)
         return {
+            "registration_identity": registration,
             "status": "available" if exists and identity else "unknown",
             "repository_identity": repository_identity,
             "path_exists": exists,

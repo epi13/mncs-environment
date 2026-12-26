@@ -140,3 +140,32 @@ def test_projection_cas_race_replans_without_becoming_authority(monkeypatch):
     monkeypatch.setattr(selection.projection_store, 'write_row', publish)
     assert select(store) == ['a', 'b']
     assert len(calls) == 2
+
+
+def test_campaign_query_never_caches_a_checkout_or_owner_exclusion():
+    store = Store()
+    for sid in ('a', 'b'):
+        store.add_snapshot(sid, {'campaign': {'identity': 'shared'},
+                                 'owner': sid, 'lifecycle': 'active'})
+    assert selection.campaign_sessions(
+        store, 'shared', refine=lambda row: row['owner'] == 'a',
+    ) == ['a']
+    assert selection.campaign_sessions(store, 'shared') == ['a', 'b']
+    assert selection.campaign_sessions(
+        store, 'shared', refine=lambda row: row['owner'] == 'b',
+    ) == ['b']
+    assert store.writes == 1
+    store.add_snapshot('a', {'campaign': {'identity': 'shared'}, 'lifecycle': 'failed'})
+    assert selection.campaign_sessions(store, 'shared') == ['b']
+
+
+def test_exact_session_heads_skip_replay_and_detect_changes():
+    store = Store()
+    assert select(store) == ['a']
+    store.add_snapshot('b', {'consumer': 'A'})
+    store.cached_session_heads = lambda generation: {'a': 1, 'b': 2}
+    assert select(store) == ['a', 'b']
+    assert not store.delta_cursors
+    store.cached_session_heads = lambda generation: None
+    assert select(store) == ['a', 'b']
+    assert len(store.delta_cursors) == 1

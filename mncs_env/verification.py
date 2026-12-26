@@ -1262,6 +1262,8 @@ def ambient_pass(session, *, mode: str = "ambient",
         if problem is not None:
             unmeasurable[identity] = problem
     epoch_inputs = _epoch_inputs(session, obligations, measured, invalid)
+    # An observation-only entry must never satisfy a later execution request.
+    epoch_inputs["max_executions"] = max_executions
     epoch = digest_hex(epoch_inputs)
     stored = session.snapshot.get("verification_epoch") or {}
     if (stored.get("epoch") == epoch and mode == "ambient"
@@ -1299,8 +1301,10 @@ def ambient_pass(session, *, mode: str = "ambient",
     by_identity = {str(item["declaration"]["identity"]): item for item in routed_obligations}
     verdicts = {item["identity"]: item for item in coherence.get("verdicts", [])
                 if isinstance(item, dict) and isinstance(item.get("identity"), str)}
+    # The provider decides ordering and eligibility. The caller's execution
+    # budget is an independent upper bound, even for an overfull provider queue.
     queue = [identity for identity in coherence.get("run_queue", [])
-             if isinstance(identity, str) and identity in by_identity]
+             if isinstance(identity, str) and identity in by_identity][:max_executions]
     results: list[dict[str, Any]] = []
     shared_runs: dict[str, tuple[dict | None, str | None, str]] = {}
     failure: dict | None = None
@@ -1387,6 +1391,8 @@ def ambient_pass(session, *, mode: str = "ambient",
 
         elif verdict.get("status") in ("new_execution_required", "stale"):
             record["outcome"] = "deferred"
+            record["deferred"] = True
+            record["verdict"] = "UNKNOWN"
             session._emit("verification.deferred", "environment",
                           {"obligation": identity, "reason": "budget_deferred"})
         elif verdict.get("status") == "current":
@@ -1469,6 +1475,12 @@ def _finish(session, started: str, clock_started: float,
             failed_ids.append(str(record.get("obligation")))
         elif outcome == "unknown":
             summary["unknown"] += 1
+    summary["deferred"] = max(
+        summary["deferred"], sum(row.get("outcome") == "deferred" for row in results),
+    )
+    if summary["deferred"]:
+        summary["deferred_verdict"] = "UNKNOWN"
+        summary["next_operation"] = "verify"
     summary["failed_ids"] = failed_ids[:MAX_FAILED_IDS]
     summary["blockers"] = (summary["failed"] + summary["unknown"]
                            + summary["unresolved"] + summary["contradictory"]

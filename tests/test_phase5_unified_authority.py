@@ -290,3 +290,61 @@ def test_unified_preflight_dry_run_and_clean_merged_worktree_auto_retirement(tmp
         assert (wt_dirty / "wip.txt").read_text(encoding="utf-8") == "uncommitted work\n"
     finally:
         session.close()
+
+
+def test_direct_git_publication_retires_only_original_session_checkout(tmp_path: Path) -> None:
+    workspace = tmp_path / "ws"
+    repo = workspace / "demo-repo"
+    _init_git_repo(repo, manifest_repo="demo-repo")
+    remote = tmp_path / "origin.git"
+    _git(repo, "init", "--bare", str(remote))
+    _git(repo, "remote", "add", "origin", str(remote))
+    _git(repo, "push", "origin", "main")
+    state = tmp_path / "state"
+    store = FileSessionStore(state)
+    environment = resolve_environment(
+        definition={"name": "publication", "intent": {
+            "goal": "verify direct Git delivery", "repositories": ["demo-repo"]}},
+        workspace_root=workspace, state_dir=state, consumer_id="agent",
+        store=store, backend="file",
+    )
+    session = Session.create(
+        state_dir=state, environment=environment, consumer_id="agent",
+        store=store, backend="file", activate_on_entry=True,
+    )
+    try:
+        owned = repo / ".worktrees" / "owned"
+        replaced = repo / ".worktrees" / "replaced"
+        for wt in (owned, replaced):
+            branch = "feat/" + wt.name
+            _git(repo, "worktree", "add", "-b", branch, str(wt), "main")
+            registration = session.register_session_worktree(
+                repository="demo-repo", repository_root=repo,
+                checkout=wt, branch=branch, canonical_ref="origin/main",
+            )
+            assert registration["worktree_admin_identity"]
+
+        # A new linked checkout occupies the same path and branch.
+        _git(repo, "worktree", "remove", str(replaced))
+        alternate = repo / ".worktrees" / "alternate"
+        _git(repo, "worktree", "add", str(alternate), "feat/replaced")
+        _git(repo, "worktree", "move", str(alternate), str(replaced))
+
+        (owned / "published.txt").write_text("published\n")
+        _git(owned, "add", "published.txt")
+        _git(owned, "commit", "-m", "direct publication")
+        published = _git(owned, "rev-parse", "HEAD")
+        _git(repo, "merge", "--ff-only", "feat/owned")
+        _git(repo, "push", "origin", "main")
+        assert _git(repo, "rev-parse", "origin/main") == published
+
+        report = session.complete(outcome="success")["worktree_retirement"]
+        assert report["errors"] == []
+        assert [row["checkout"] for row in report["retired"]] == [str(owned)]
+        assert report["retired"][0]["branch_retired"] is True
+        assert [row["checkout"] for row in report["retained"]] == [str(replaced)]
+        assert not owned.exists() and replaced.exists()
+        assert "feat/owned" not in retire.local_branches(repo)
+        assert "feat/replaced" in retire.local_branches(repo)
+    finally:
+        session.close()

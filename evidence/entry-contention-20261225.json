@@ -1,0 +1,118 @@
+{
+  "scope": "Isolated local Environment Stores only. No running service was restarted or replaced.",
+  "baseline": "4692af047a3ef12f471ba1445d356121c7605f64",
+  "definition": "env_d479727df8e9d3ef",
+  "method": "A fresh Store for each run contained 24 unrelated completed sessions each with a 32 KiB section. One Python process called entry.enter with one fixture principal and explicit campaign three times. Arrays give first entry and two reuses. Counts are StoreSessionStore method calls. An additional scan excludes the binding directory already built by projection lookup.",
+  "before": {
+    "duration_seconds": [
+      3.895,
+      2.441,
+      2.296
+    ],
+    "session_handles": [
+      1,
+      1,
+      1
+    ],
+    "snapshot_reads": [
+      120,
+      9,
+      7
+    ],
+    "snapshot_saves": [
+      5,
+      0,
+      0
+    ],
+    "projection_publications": [
+      8,
+      4,
+      0
+    ],
+    "additional_binding_scans": [
+      5,
+      0,
+      0
+    ],
+    "delta_queries": [
+      1,
+      5,
+      5
+    ]
+  },
+  "after": {
+    "duration_seconds": [
+      3.862,
+      2.53,
+      2.349
+    ],
+    "session_handles": [
+      1,
+      1,
+      1
+    ],
+    "snapshot_reads": [
+      48,
+      9,
+      8
+    ],
+    "snapshot_saves": [
+      4,
+      0,
+      0
+    ],
+    "projection_publications": [
+      5,
+      2,
+      0
+    ],
+    "additional_binding_scans": [
+      0,
+      0,
+      0
+    ],
+    "delta_queries": [
+      0,
+      0,
+      0
+    ]
+  },
+  "interpretation": "Cold snapshot reads fell from 120 to 48. These samples do not establish a wall-time improvement or shared-service latency.",
+  "fresh_cli_processes": {
+    "method": "Two simultaneous standalone CLI enters with one consumer and a new temporary Store, followed by a warm retry and completion.",
+    "created_sessions": 1,
+    "reused_sessions": 1,
+    "duration_seconds": [
+      4.418,
+      7.067
+    ],
+    "lock_wait_ms": [
+      0.008,
+      4212.142
+    ],
+    "open_ms": [
+      1732.204,
+      1729.315
+    ],
+    "warm_duration_seconds": 3.038,
+    "warm_open_ms": 1867.631,
+    "busy_wait_budget_ms": 25,
+    "busy_wait_observed_ms": 25,
+    "waiter_published": false,
+    "reads_under_lock": [
+      "status",
+      "capabilities --summary",
+      "claims --live-only"
+    ],
+    "generation_before_and_after": [
+      13,
+      13
+    ],
+    "completed": true
+  },
+  "regressions": [
+    "tests/test_entry.py::EntryContractTests::test_store_contention_and_read_only_calls_preserve_one_claim",
+    "tests/test_entry.py::EntryContractTests::test_lost_first_snapshot_response_reuses_active_session",
+    "tests/test_phase5_unified_authority.py::test_direct_git_publication_retires_only_original_session_checkout"
+  ]
+}

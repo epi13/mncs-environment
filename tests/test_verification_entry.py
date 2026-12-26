@@ -292,6 +292,29 @@ class EntryWiringTests(VerificationEntryFixture):
         self.assertEqual(code, 0, payload)
         self.assertEqual(payload["summary"]["obligations"], 1)
 
+    def test_observation_only_entry_defers_until_explicit_verify(self):
+        self.write_definition({"max_executions": 0})
+        # Even a provider returning more work than requested cannot run a suite.
+        provider = self.entry / "fixture-test" / "tools" / "coherence.py"
+        provider.write_text(COHERENCE_STUB.replace('queue[:request["max_executions"]]', 'queue'))
+        code, initial = self.enter("observation-only")
+        self.assertEqual(code, 0, initial)
+        summary = initial["verification"]["summary"]
+        self.assertEqual(summary["executed"], 0)
+        self.assertEqual(summary["current"], 0)
+        self.assertEqual(summary["deferred"], 1)
+        self.assertEqual(summary["deferred_verdict"], "UNKNOWN")
+        self.assertEqual(summary["next_operation"], "verify")
+        code, explicit = self.run_cli("verify", initial["session_id"])
+        self.assertEqual(code, 0, explicit)
+        self.assertFalse(explicit["reused"])
+        self.assertEqual(explicit["summary"]["executed"], 1)
+        code, current = self.enter("observation-only")
+        self.assertEqual(code, 0, current)
+        self.assertEqual(current["verification"]["summary"]["current"], 1)
+        self.assertEqual(current["verification"]["summary"]["executed"], 0)
+        self.assertEqual(current["verification"]["summary"]["deferred"], 0)
+
     def test_definition_can_disable_ambient_verification(self):
         self.write_definition({"enabled": False})
         code, payload = self.enter("verify-off")

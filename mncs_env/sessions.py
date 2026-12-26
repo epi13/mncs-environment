@@ -3179,7 +3179,7 @@ def resolve_environment(
             ),
         )
     try:
-        live_claims = claims_module.active_claims(backend_store.read_claims())
+        live_claims = claims_module.active_claims(claims_module.read_latest_records(backend_store))
     finally:
         if owns_store:
             close = getattr(backend_store, "close", None)
@@ -3439,6 +3439,7 @@ class Session:
         backend: str = "store",
         verify_on_open: bool = True,
         store: SessionStore | None = None,
+        activate_on_entry: bool = False,
     ) -> "Session":
         rights_module.check_enter(
             [repo["name"] for repo in environment.get("workspace", {}).get("repositories", [])],
@@ -3600,6 +3601,12 @@ class Session:
             instance._campaign_repository_refs({})
         )
         instance._emit("session.created", "environment", {"consumer_id": consumer_id})
+        if activate_on_entry:
+            # Publish the first discoverable snapshot in a resumable state.
+            # A lost response must not strand an unselectable defined session.
+            instance.transition("resolving", "enter: resolving environment", save=False)
+            instance.transition("ready", "environment resolved; capability readiness is reported separately", save=False)
+            instance.transition("active", f"consumer {consumer_id} entered", save=False)
         instance._save()
         return instance
 
@@ -3622,7 +3629,7 @@ class Session:
         campaign["current_consumer_id"] = consumer_id
         campaign["claim_ids"] = sorted(
             str(record.get("claim_id"))
-            for record in claims_module.active_claims(self.store.read_claims()).values()
+            for record in claims_module.active_claims(claims_module.read_latest_records(self.store)).values()
             if record.get("session_id") == self.session_id
         )
         self.snapshot["campaign"] = campaign
@@ -3644,7 +3651,7 @@ class Session:
         checkpoints = self.store.list_checkpoints(self.session_id)
         persisted_ids = [str(record["identity"]) for record in checkpoints
                          if isinstance(record.get("identity"), str)]
-        live_claims = claims_module.active_claims(self.store.read_claims())
+        live_claims = claims_module.active_claims(claims_module.read_latest_records(self.store))
         own_claims = {
             claim_id: record for claim_id, record in live_claims.items()
             if record.get("session_id") == self.session_id
@@ -11777,7 +11784,7 @@ class Session:
         target_state = None
         try:
             target_state = retire_module.retirement_target_state(
-                repo_root, worktree_path=wt_path,
+                repo_root, "worktree", str(wt_path),
             )
         except Exception:
             target_state = None
@@ -11789,7 +11796,7 @@ class Session:
             "created_by_session": self.session_id,
             "canonical_ref": canonical_ref,
             "worktree_admin_identity": (
-                target_state.get("worktree_admin_identity")
+                target_state.get("registration_identity")
                 if isinstance(target_state, dict) else None
             ),
         }
@@ -11837,65 +11844,44 @@ class Session:
                 })
                 continue
             try:
-                assessment = retire_module.worktree_assessment(
-                    repo_root,
-                    wt_path,
-                    canonical=canonical,
-                    claim_records=claim_records,
-                    requesting_session=self.session_id,
+                expected_admin = entry.get("worktree_admin_identity")
+                live_state = retire_module.retirement_target_state(
+                    repo_root, "worktree", str(wt_path),
                 )
-                if not assessment.get("retireable"):
+                branch_name = entry.get("branch")
+                if (not expected_admin or not live_state.get("identity")
+                        or live_state.get("registration_identity") != expected_admin
+                        or (branch_name and live_state.get("branch") != branch_name)):
                     report["retained"].append({
                         "checkout": str(wt_path),
                         "repository": entry.get("repository"),
-                        "branch": entry.get("branch"),
-                        "reason": assessment.get("reason", "not retireable"),
+                        "reason": "worktree registration unavailable or changed",
                     })
                     continue
-                expected_admin = entry.get("worktree_admin_identity")
-                if isinstance(expected_admin, str) and expected_admin:
-                    live_state = retire_module.retirement_target_state(
-                        repo_root, worktree_path=wt_path,
-                    )
-                    if live_state.get("worktree_admin_identity") != expected_admin:
-                        report["retained"].append({
-                            "checkout": str(wt_path),
-                            "repository": entry.get("repository"),
-                            "reason": "worktree admin identity changed (path reuse fenced)",
-                        })
-                        continue
-                retire_module.retire_worktree(
-                    repo_root,
-                    wt_path,
-                    canonical=canonical,
-                    claim_records=claim_records,
-                    requesting_session=self.session_id,
+                outcome = retire_module.retire_worktree(
+                    repo_root, wt_path, canonical=canonical,
+                    claim_records=claim_records, requesting_session=self.session_id,
+                    expected_identity=live_state["identity"],
                 )
-                retired_record: dict[str, Any] = {
+                record = {
                     "checkout": str(wt_path),
                     "repository": entry.get("repository"),
-                    "branch": entry.get("branch"),
-                    "reason": assessment.get("reason", "clean and merged"),
+                    "branch": branch_name,
+                    "reason": outcome["reason"],
                 }
-                branch_name = entry.get("branch")
-                if isinstance(branch_name, str) and branch_name:
-                    b_assess = retire_module.branch_assessment(
-                        repo_root,
-                        branch_name,
-                        canonical=canonical,
-                        claim_records=claim_records,
-                        requesting_session=self.session_id,
+                if not outcome.get("retired"):
+                    report["retained"].append(record)
+                    continue
+                report["retired"].append(record)
+                if branch_name and live_state.get("head"):
+                    branch_result = retire_module.retire_branch(
+                        repo_root, branch_name, canonical=canonical,
+                        claim_records=claim_records, requesting_session=self.session_id,
+                        expected_head=live_state["head"],
                     )
-                    if b_assess.get("retireable"):
-                        retire_module.retire_branch(
-                            repo_root,
-                            branch_name,
-                            canonical=canonical,
-                            claim_records=claim_records,
-                            requesting_session=self.session_id,
-                        )
-                        retired_record["branch_retired"] = True
-                report["retired"].append(retired_record)
+                    record["branch_retired"] = branch_result["retired"]
+                    if not branch_result["retired"]:
+                        record["branch_retained_reason"] = branch_result["reason"]
             except Exception as error:
                 report["errors"].append(f"{wt_path}: {error}")
         return report

@@ -739,6 +739,9 @@ class StoreSessionStore(SessionStore):
             return None
         return list(objects_at(generation))
 
+    def cached_session_heads(self, generation: int) -> dict[str, int] | None:
+        return self.backend.cached_session_heads(generation)
+
     def domain_bindings_at(self, generation: int) -> tuple[tuple[bytes, bytes], ...]:
         return self.backend.domain_bindings_at(generation)
 

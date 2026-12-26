@@ -395,11 +395,36 @@ same stable task identity and resume its campaign without a session or
 campaign ID. Independent work needs a different task identity and campaign. A
 task selector cannot be combined with `--new-session`.
 
-Entry and `reconcile` use a nonblocking process lock per state directory and
-backend. A concurrent operation returns `entry-busy`, with a retry action.
-Locks release on process exit. Provider reconciliation must itself be
-idempotent across consumers and state directories; Environment does not own
-the provider's process supervisor.
+Entry and `reconcile` serialize per state directory and backend. A waiter
+polls the kernel lock for at most 15 seconds by default. On exhaustion
+`entry-busy` reports the backend, elapsed wait, budget, and
+`publication_completed: false` for that waiter. The holder may still publish.
+Retry with the same identity and arguments. The lock releases on process exit.
+Provider reconciliation must be idempotent across consumers and state directories.
+
+The first discoverable entry snapshot is active and includes its full transition
+history. A retry after a lost response can therefore resume the same work.
+Campaign selection indexes live membership across owners and checkouts. Owner,
+checkout, and live claim filters run against current candidates on every call.
+Selection reuses a verified binding directory only for the same Store handle
+and generation, with bounded delta replay or full reindex as fallback.
+
+The `entry.timing_ms` response separates lock wait, persistence open, session
+selection and creation or reuse, and ambient reconciliation with context
+projection. The lock-held measurement ends when the response is assembled.
+It excludes handle close, serialization, and transport. These timings are
+observations about the current request and convey no authority.
+
+### Completion after Git publication
+
+For worktrees explicitly registered by the session, completion checks the Git
+administrative identity, checkout path, and branch recorded at registration.
+The session may commit and publish through Git. Completion still needs a clean,
+merged checkout and no conflicting live claim. It checks the exact observed
+HEAD again at removal and uses that tip for conditional branch deletion.
+An absent registration identity, replaced checkout, or failed Git mutation
+leaves the checkout recorded as retained. Branch removal has its own result.
+Unregistered checkouts remain outside this cleanup scope.
 
 ## Context and actions
 
