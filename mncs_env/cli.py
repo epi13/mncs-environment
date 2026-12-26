@@ -14,6 +14,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -45,7 +46,14 @@ from .persist import read_json
 from .session_store import ClaimBatchConflict, SnapshotConflict, open_store
 from .store_backend import StoreIntegrityFailure, StoreUnavailable
 
-DEFAULT_STATE_DIR = Path.home() / ".local" / "share" / "mncs-environment"
+def _default_state_dir() -> Path:
+    try:
+        return Path.home() / ".local" / "share" / "mncs-environment"
+    except RuntimeError:
+        return Path(tempfile.gettempdir()) / f"mncs-environment-{os.getuid()}"
+
+
+DEFAULT_STATE_DIR = _default_state_dir()
 CAMPAIGN_STATE_OUTPUT_LIMIT_BYTES = 128 * 1024
 CAMPAIGN_STATE_PROJECTION_MIN_BYTES = 4 * 1024
 # Leave room for the largest currently supported native application-build

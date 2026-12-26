@@ -1,6 +1,9 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+build/
+dist/
+*.egg-info/
 .mncs/cache/
 .mncs/doctor/
 # Provider-managed agent worktrees (environment provision_checkouts);

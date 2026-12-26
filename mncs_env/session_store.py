@@ -18,7 +18,7 @@ from .persist import (
     read_jsonl,
     write_json,
 )
-from .toolchain import selected_stdlib_root
+from .toolchain import selected_stdlib_root, verify_mncs_binary_pin
 
 
 class SequenceTaken(Exception):
@@ -142,6 +142,8 @@ def store_provider_from_environment(environment: dict[str, Any]) -> dict[str, An
         binary = Path(binary_value).resolve()
         if not binary.is_relative_to(language_checkout) or not binary.is_file():
             raise ValueError("selected mncs-language compiler binary is unavailable in its checkout")
+        if not verify_mncs_binary_pin(binary):
+            raise ValueError("selected mncs-language compiler binary failed MNCS_BIN_SHA256 verification")
         embed_library = binary.parent / "libmncs_embed.so"
         if not embed_library.is_file():
             raise ValueError(
@@ -272,6 +274,7 @@ def _session_store_provider(state_dir: Path | str, session_id: str) -> dict[str,
         if not language_root.is_relative_to(workspace_root):
             raise ValueError(f"session {session_id} MNCS checkout escapes its workspace")
         if (not binary.is_relative_to(language_root) or not binary.is_file()
+                or not verify_mncs_binary_pin(binary)
                 or not embed_library.is_relative_to(language_root)
                 or not embed_library.is_file()):
             raise ValueError(f"session {session_id} selected MNCS runtime is unavailable")

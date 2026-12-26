@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .toolchain import find_mncs_binary as _find_mncs_binary
 from .toolchain import language_library_for
 from .identity import canonical_bytes, digest_hex
 
@@ -48,31 +49,8 @@ def _selected_checkout_paths(session) -> dict[str, str]:
 
 
 def find_mncs_binary(session=None) -> str | None:
-    """Locate the `mncs` CLI: explicit env, session toolchain, PATH."""
-    override = os.environ.get("MNCS_BINARY")
-    if override and Path(override).is_file():
-        return override
-    if session is not None:
-        toolchain = session.snapshot.get("toolchain")
-        if isinstance(toolchain, dict) and toolchain.get("checkout"):
-            checkout = Path(str(toolchain["checkout"]))
-            for candidate in (checkout / "target" / "release" / "mncs",
-                              checkout / "target" / "debug" / "mncs"):
-                if candidate.is_file():
-                    return str(candidate)
-    for candidate in ("mncs",):
-        resolved = _which(candidate)
-        if resolved:
-            return resolved
-    return None
-
-
-def _which(name: str) -> str | None:
-    for directory in os.environ.get("PATH", "").split(os.pathsep):
-        candidate = Path(directory) / name
-        if candidate.is_file():
-            return str(candidate)
-    return None
+    """Locate the verified `mncs` language CLI: explicit env, session toolchain, PATH."""
+    return _find_mncs_binary(session, allow_path=True, check_legacy_env=True)
 
 
 def find_commons_root(session=None) -> Path | None:

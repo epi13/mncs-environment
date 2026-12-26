@@ -1422,7 +1422,7 @@ def ambient_pass(session, *, mode: str = "ambient",
         identity = str(declaration["identity"])
         inactive = declaration.get("lifecycle") in ("scheduled", "reference_only", "retired")
         outcome = "excluded" if inactive else "deferred"
-        results.append({
+        overflow_record: dict[str, Any] = {
             "obligation": identity,
             "repository": item["repository"],
             "executor_kind": declaration["executor"]["kind"],
@@ -1432,7 +1432,10 @@ def ambient_pass(session, *, mode: str = "ambient",
             "overflow": True,
             "unmeasurable": unmeasurable.get(identity),
             "outcome": outcome,
-        })
+        }
+        if not inactive:
+            overflow_record["verdict"] = "UNKNOWN"
+        results.append(overflow_record)
         if not inactive:
             session._emit("verification.deferred", "environment",
                           {"obligation": identity, "reason": "obligation_window_overflow"})

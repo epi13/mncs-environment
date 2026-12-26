@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from . import workspace as workspace_module
+from .toolchain import find_mncs_binary as _find_mncs_binary
 from .toolchain import language_library_for
 from .identity import digest_hex
 from .invocation_context import current_ambient_owner_pass_context
@@ -137,18 +138,7 @@ def _selected_checkout_paths(session) -> dict[str, str]:
 
 def find_mncs_binary(session=None) -> str | None:
     """Toolchain binary: explicit MNCS_BIN wins, else session toolchain."""
-    override = os.environ.get("MNCS_BIN", "")
-    if override and Path(override).is_file():
-        return override
-    if session is not None:
-        try:
-            toolchain = session.snapshot.get("toolchain") or {}
-        except AttributeError:
-            toolchain = {}
-        binary = toolchain.get("binary")
-        if binary and Path(str(binary)).is_file():
-            return str(binary)
-    return None
+    return _find_mncs_binary(session, allow_path=False, check_legacy_env=False)
 
 
 def _typed_integers(*values: int) -> str:

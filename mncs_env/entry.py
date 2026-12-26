@@ -253,13 +253,13 @@ def _selected_store_binding(root: Path, definition: dict) -> tuple:
             language_root = root / "mncs-language" / ".worktrees" / slug
     store_runtime = None
     if store_package is not None and language_root is not None:
-        candidates = (language_root / "target" / "release" / "mncs", language_root / "target" / "debug" / "mncs")
-        binary = next((candidate for candidate in candidates if candidate.is_file()), None)
-        if binary is None or not (binary.parent / "libmncs_embed.so").is_file():
+        from .toolchain import select_checkout_mncs_binary
+        binary = select_checkout_mncs_binary(language_root, require_embed=True)
+        if binary is None:
             raise EntryError("selected Language compiler/embed runtime is unavailable for Store entry",
                              "store-runtime-unavailable", next="build the selected provider runtime before retrying entry")
         store_runtime = {"MNCS_STORE_ROOT": str(store_package.parent.resolve()),
-                         "MNCS_LANGUAGE_ROOT": str(language_root.resolve()), "MNCS_BIN": str(binary.resolve()),
+                         "MNCS_LANGUAGE_ROOT": str(language_root.resolve()), "MNCS_BIN": str(binary),
                          "MNCS_EMBED_LIB": str((binary.parent / "libmncs_embed.so").resolve())}
     if store_runtime is not None and stdlib_root is not None:
         from .toolchain import selected_stdlib_root

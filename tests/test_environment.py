@@ -9779,7 +9779,13 @@ class SessionTests(unittest.TestCase):
             (checkout / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
             binary = checkout / "target" / "release" / "mncs"
             binary.parent.mkdir(parents=True)
-            binary.write_bytes(b"selected compiler")
+            binary.write_text(
+                "#!/bin/sh\n"
+                "printf 'MNCS language research tools\\n"
+                "  mncs compile <program.mncs>\\n"
+                "  mncs experiment run <program.mncs>\\n'\n",
+                encoding="utf-8",
+            )
             binary.chmod(0o755)
             selected = {"mncs-language": {"path": str(checkout), "head": "language-revision"}}
 

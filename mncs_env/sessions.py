@@ -27,8 +27,6 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from mncs_rights_provenance import governance as rights_governance
-
 from . import authority as authority_module
 from . import campaign_selector, composition
 from . import capabilities as capabilities_module
@@ -41,6 +39,7 @@ from . import invocation_context as invocation_context_module
 from . import readiness as readiness_module
 from . import rights as rights_module
 from . import scratch as scratch_module
+from . import toolchain as toolchain_module
 from . import workspace as workspace_module
 from .identity import (
     digest_hex,
@@ -1685,18 +1684,7 @@ def _language_toolchain_selection(
             "revision": language.get("head"), "binary": None,
             "status": "unavailable",
         }
-    binary = next((candidate for candidate in (
-        checkout / "target" / "release" / "mncs",
-        checkout / "target" / "debug" / "mncs",
-    ) if candidate.is_file() and not candidate.is_symlink()), None)
-    if binary is not None:
-        try:
-            binary = binary.resolve(strict=True)
-            binary.relative_to(checkout)
-        except (OSError, ValueError):
-            binary = None
-    if binary is not None and not os.access(binary, os.X_OK):
-        binary = None
+    binary = toolchain_module.select_checkout_mncs_binary(checkout)
     return {
         "repository": "mncs-language",
         "checkout": str(checkout),
@@ -6696,6 +6684,7 @@ class Session:
             return {}
         embed_library = binary.parent / "libmncs_embed.so"
         if (not binary.is_file() or not os.access(binary, os.X_OK)
+                or not toolchain_module.verify_mncs_binary_pin(binary)
                 or embed_library.is_symlink() or not embed_library.is_file()):
             return {}
 
@@ -12747,6 +12736,10 @@ class Session:
             )
         ledger_raw = self.snapshot.get("governance_transition_ledger")
         try:
+            rights_governance = governance_module.rights_governance_module()
+        except ValueError as error:
+            raise LifecycleError(str(error)) from error
+        try:
             ledger = (
                 rights_governance.TransitionLedger.from_dict(ledger_raw)
                 if ledger_raw is not None else rights_governance.TransitionLedger()
@@ -12804,6 +12797,10 @@ class Session:
         raw = self.snapshot.get("governance_transition_ledger")
         if raw is None:
             return None
+        try:
+            rights_governance = governance_module.rights_governance_module()
+        except ValueError as error:
+            raise LifecycleError(str(error)) from error
         try:
             ledger = rights_governance.TransitionLedger.from_dict(raw)
         except (TypeError, ValueError) as error:

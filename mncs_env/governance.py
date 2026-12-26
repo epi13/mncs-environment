@@ -13,9 +13,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from mncs_rights_provenance import governance as rights_governance
-
 from . import claims as claims_module
+
+
+def rights_governance_module():
+    """Lazily load mncs_rights_provenance.governance; fail closed when absent."""
+    try:
+        from mncs_rights_provenance import governance as module
+    except ImportError as error:
+        raise ValueError(
+            "canonical governance requires mncs-rights-provenance, which is unavailable"
+        ) from error
+    return module
 
 SCHEMA = "mncs.environment.canonical-governance/1"
 DEFAULT_REQUIRED_ACTIONS = (
@@ -51,6 +60,7 @@ def normalize_config(value: Any) -> dict[str, Any] | None:
     schema = value.get("schema_version", SCHEMA)
     if schema != SCHEMA:
         raise ValueError(f"canonical_governance schema_version must be {SCHEMA}")
+    rights_governance = rights_governance_module()
     grants = _record_list(value.get("grants", []), "grants", rights_governance.normalize_grant)
     responsibilities = _record_list(
         value.get("responsibilities", []),
@@ -168,6 +178,19 @@ def evaluate_authority_action(
         }
     assert isinstance(config, Mapping)
     canonical_scope = environment_scope(repository, scope)
+    try:
+        rights_governance = rights_governance_module()
+    except ValueError as error:
+        return {
+            "required": True,
+            "verdict": "unknown",
+            "allowed": False,
+            "reason": str(error),
+            "scope": canonical_scope,
+            "authority": {"verdict": "unknown", "reason": str(error)},
+            "responsibility": {"verdict": "unknown", "reason": str(error)},
+            "require_responsibility": bool(config.get("require_responsibility", True)),
+        }
     authority = rights_governance.evaluate_authority(
         config.get("grants", []),
         actor=actor,
@@ -261,6 +284,16 @@ def evaluate_transition_action(
             "verdict": "unknown",
             "allowed": False,
             "reason": "responsibility policy is unavailable",
+            "receipt": None,
+        }
+    try:
+        rights_governance = rights_governance_module()
+    except ValueError as error:
+        return {
+            "required": True,
+            "verdict": "unknown",
+            "allowed": False,
+            "reason": str(error),
             "receipt": None,
         }
     decision = rights_governance.evaluate_transition(
