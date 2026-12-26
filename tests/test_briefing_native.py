@@ -139,6 +139,15 @@ class NativeBriefingClassificationTests(unittest.TestCase):
                 "type": "routine.event", "observed_at": "t37", "payload": {},
             },
         ])
+        events.append({
+            "session_id": "ses_native_brief", "sequence": 38,
+            "type": "authority.evidence-deferred", "observed_at": "t38",
+            "payload": {
+                "action": "publish", "next_step": "refresh-evidence",
+                "reason": "/private/workspace/sensitive",
+                "operation_executed": False,
+            },
+        })
         while len(events) < 200:
             events.append({
                 "session_id": "ses_native_brief",

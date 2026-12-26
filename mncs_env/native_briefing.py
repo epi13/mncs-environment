@@ -52,6 +52,7 @@ RELEVANCE = {
     25: "background reconciliation saw a delta",
     26: "a source reset; history may be incomplete",
     27: "an invocation succeeded",
+    28: "current evidence is required",
 }
 
 OBSERVATION_RELEVANCE = {
@@ -298,7 +299,7 @@ def _decision(value: Any) -> dict[str, Any] | None:
     subject_source = value.get("subject_source")
     if (type(category_code) is not int or not 0 <= category_code <= 9
             or type(priority) is not int or not 0 <= priority <= 9
-            or type(relevance_code) is not int or not 0 <= relevance_code <= 27
+            or type(relevance_code) is not int or not 0 <= relevance_code <= 28
             or type(summary_mode) is not int or summary_mode not in range(7)
             or type(subject_source) is not int or subject_source not in range(6)):
         raise native_readiness.NativeApplicationError(

@@ -169,6 +169,7 @@ fn event_class(kind: EventTextV1) -> (result: u64) {
     if same_bytes(kind.bytes, [97, 100, 97, 112, 116, 101, 114, 46, 111, 98, 115, 101, 114, 118, 101, 100]) { return 24; }
     if same_bytes(kind.bytes, [114, 101, 99, 111, 110, 99, 105, 108, 101, 114, 46, 111, 98, 115, 101, 114, 118, 101, 100]) { return 25; }
     if same_bytes(kind.bytes, [114, 101, 99, 111, 110, 99, 105, 108, 101, 114, 46, 115, 111, 117, 114, 99, 101, 45, 114, 101, 115, 101, 116]) { return 26; }
+    if same_bytes(kind.bytes, [97, 117, 116, 104, 111, 114, 105, 116, 121, 46, 101, 118, 105, 100, 101, 110, 99, 101, 45, 100, 101, 102, 101, 114, 114, 101, 100]) { return 28; }
     return 0;
 }
 
@@ -181,7 +182,7 @@ fn category_code(class_code: u64, status: EventTextV1) -> (result: u64) {
     if class_code == 3 || class_code == 5 || class_code == 19 || class_code == 24 || class_code == 25 { return 6; }
     if class_code == 4 || class_code == 6 || class_code == 7 || class_code == 8 { return 2; }
     if class_code == 9 && is_status_ok(status) { return 9; }
-    if class_code == 9 { return 5; }
+    if class_code == 9 || class_code == 28 { return 5; }
     if class_code == 10 || class_code == 11 || class_code == 18 || class_code == 20 || class_code == 21 || class_code == 23 { return 9; }
     if class_code == 12 || class_code == 15 || class_code == 16 || class_code == 17 { return 7; }
     if class_code == 13 || class_code == 14 || class_code == 22 || class_code == 26 { return 4; }
@@ -257,7 +258,7 @@ fn classify_event(event: BriefEventInputV1) -> (result: BriefEventDecisionV1) {
     let priority: u64 = priority_code(category);
     let relevance: u64 = relevance_code(class_code, status);
     let summary_mode: u64 = summary_mode(event, class_code);
-    let is_coordination: bool = class_code == 3;
+    let is_coordination: bool = class_code == 3 || class_code == 28;
     return BriefEventDecisionV1 {
         relevant: class_code != 0,
         category_code: category,
@@ -275,7 +276,7 @@ fn classify_event(event: BriefEventInputV1) -> (result: BriefEventDecisionV1) {
 }
 
 fn summary_mode(event: BriefEventInputV1, class_code: u64) -> (result: u64) {
-    if class_code == 3 {
+    if class_code == 3 || class_code == 28 {
         if key_is_valid(event.next_step) { return 6; }
         return 5;
     }
