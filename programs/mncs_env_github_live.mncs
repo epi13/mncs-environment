@@ -207,6 +207,9 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         )
     );
 
+    // Repository discovery alone NEVER establishes GitHub authentication,
+    // push authorization, PR operations, or workflow operations.
+    // All four remain explicitly false/unverified until separately probed.
     let obs: gh_life.GitHubLifecycleObservation = gh_life.GitHubLifecycleObservation {
         canonical_repo_bound: repo_bound,
         is_linked_worktree: false,
@@ -215,10 +218,10 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         worktree_clean: clean,
         sync_state: sync_st,
         behind_is_badge_only: false,
-        gh_authenticated: true,
-        git_push_capable: repo_bound,
-        pr_ops_available: repo_bound,
-        workflow_ops_available: repo_bound,
+        gh_authenticated: false,
+        git_push_capable: false,
+        pr_ops_available: false,
+        workflow_ops_available: false,
         local_commit_present: true,
         local_commit_pushed: has_upstream && ab.ahead == 0,
         integrated_on_default_branch: false,
@@ -239,7 +242,8 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     let w4: bw.ByteWriter = bw.put_u64(put_v(w3, [44, 34, 115, 121, 110, 99, 95, 115, 116, 97, 116, 101, 34, 58]), sync_st);
     let w5: bw.ByteWriter = bw.put_u64(put_v(w4, [44, 34, 97, 104, 101, 97, 100, 34, 58]), ab.ahead);
     let w6: bw.ByteWriter = bw.put_u64(put_v(w5, [44, 34, 98, 101, 104, 105, 110, 100, 34, 58]), ab.behind);
-    let w7: bw.ByteWriter = put_v(w6, [44, 34, 99, 111, 109, 112, 108, 101, 116, 105, 111, 110, 95, 97, 100, 109, 105, 115, 115, 105, 98, 108, 101, 34, 58]);
+    let w6b: bw.ByteWriter = put_v(w6, [44, 34, 97, 117, 116, 104, 95, 111, 98, 115, 101, 114, 118, 101, 100, 34, 58, 102, 97, 108, 115, 101]);
+    let w7: bw.ByteWriter = put_v(w6b, [44, 34, 99, 111, 109, 112, 108, 101, 116, 105, 111, 110, 95, 97, 100, 109, 105, 115, 115, 105, 98, 108, 101, 34, 58]);
     let w8: bw.ByteWriter = select(assess.completion_admissible, put_v(w7, [116, 114, 117, 101]), put_v(w7, [102, 97, 108, 115, 101]));
     let w9: bw.ByteWriter = bw.put_u64(put_v(w8, [44, 34, 110, 101, 120, 116, 95, 97, 99, 116, 105, 111, 110, 34, 58]), assess.next_action);
     let w10: bw.ByteWriter = bw.put_u64(put_v(w9, [44, 34, 114, 101, 97, 115, 111, 110, 95, 99, 111, 100, 101, 34, 58]), assess.reason_code);
