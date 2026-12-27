@@ -1,0 +1,62 @@
+{
+  "schema_version": "mncs.environment.native-convergence-evidence/1",
+  "generation": "gen-10",
+  "date": "2026-12-26",
+  "repository": "mncs-environment",
+  "baseline_commit": "41fe5bc",
+  "integrated_native_commits": {
+    "mncs-vm": "0fd248a",
+    "mncs-platform": "2efeea4",
+    "mncs-stdlib": "90eaa0c"
+  },
+  "baseline": {
+    "host_source_files": 151,
+    "host_source_lines": 159707,
+    "host_languages": ["python", "shell"],
+    "native_mncs_files": 9,
+    "native_mncs_lines": 1573,
+    "python_env_enter_latency_ms": 68502.6,
+    "python_env_selection_and_session_ms": 52012.9,
+    "python_env_ambient_and_context_ms": 14555.1,
+    "sample_pytest_12_tests_seconds": 36.15
+  },
+  "converted": {
+    "host_source_files": 0,
+    "host_source_lines": 0,
+    "host_languages": [],
+    "native_implementation_modules": [
+      "src/env/session.mncs",
+      "src/env/workspace.mncs",
+      "src/env/claims.mncs",
+      "src/env/ambience.mncs",
+      "src/env/orchestrator.mncs"
+    ],
+    "retained_native_modules": [
+      "native/mncs/environment/context_budget_plan_v1.mncs",
+      "native/mncs/environment/demand_correlation_v1.mncs",
+      "native/mncs/environment/doctor_repair_delta_v1.mncs",
+      "native/mncs/environment/doctor_unavailable_classification_v1.mncs",
+      "native/mncs/environment/readiness_summary_v1.mncs",
+      "native/mncs/environment/readiness_tokens_v1.mncs",
+      "native/mncs/environment/update_capsule_classification_v1.mncs"
+    ],
+    "native_test_suites": [
+      "tests/native/session_workspace_tests.mncs",
+      "tests/native/claims_rights_tests.mncs",
+      "tests/native/ambience_tests.mncs",
+      "tests/native/orchestrator_integration_tests.mncs",
+      "tests/native/demand.mncs"
+    ]
+  },
+  "bootstrap_and_runtime_measurements": {
+    "compiler": "mncs-compiler Gen-10 stage3.elf",
+    "entry_target": "mncs:0.2:function:mncs.environment.orchestrator.v1::env_enter_and_preflight",
+    "vm_artifact_id": "sha256:97f9a89da3e3f5ad22c5c69338032ff3aff661214f534e823408a4fce2cbbe1f",
+    "compile_to_vm_artifact_seconds": 3.122,
+    "c11_and_gcc_o2_seconds": 1.648,
+    "standalone_elf_bytes": 30392,
+    "peak_rss_kib": 2680,
+    "ms_per_call": 0.71,
+    "throughput_calls_per_second": 1415.0
+  }
+}

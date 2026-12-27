@@ -6,8 +6,10 @@
 mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration.
 
 ```bash
-./scripts/mncs-env enter --consumer my-agent
+MNCS_COMPILER_CHECKOUT=../mncs-compiler MNCS_COMPILER_GENERATION=10 ../mncs-test/bin/mncs-test gen9 --dependency src/env/claims.mncs tests/native/claims_rights_tests.mncs
 ```
+
+See [docs/native-bootstrap.md](docs/native-bootstrap.md) and [evidence/gen10-native-environment-convergence-20261226.json](evidence/gen10-native-environment-convergence-20261226.json) for the Gen-10 pure-MNCS Environment implementation and standalone ELF bootstrap.
 
 Declared capabilities (declarations do not establish execution health):
 
@@ -30,8 +32,10 @@ checkpoint and handoff retain it. The context exposes `actions.scratch`, and
 Enter from this checkout (or a subdirectory):
 
 ```bash
-./scripts/mncs-env enter --consumer my-agent
+MNCS_COMPILER_CHECKOUT=../mncs-compiler MNCS_COMPILER_GENERATION=10 ../mncs-test/bin/mncs-test gen9 --dependency src/env/claims.mncs tests/native/claims_rights_tests.mncs
 ```
+
+See [docs/native-bootstrap.md](docs/native-bootstrap.md) and [evidence/gen10-native-environment-convergence-20261226.json](evidence/gen10-native-environment-convergence-20261226.json) for the Gen-10 pure-MNCS Environment implementation and standalone ELF bootstrap.
 
 Entry discovers `.mncs/environment.json`, inspects its bounded selection of
 MNCS providers, creates or reuses durable work, reconciles declared services,

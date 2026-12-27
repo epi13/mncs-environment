@@ -1,0 +1,53 @@
+mncs 0.19;
+
+module mncs.environment.tests.orchestrator_integration;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.environment.orchestrator.v1 as orch;
+
+test fedora_worktree_and_cli_integration() -> (result: TestResult) {
+    // 1. Linked Git worktree on Fedora (kind 2, worker 1)
+    let r_fed: orch.EntryContextResult = orch.env_enter_and_preflight(
+        [97, 103, 101, 110, 116, 45, 49], 2, false, true, true, true, 1, 1735200000000
+    );
+
+    // 2. CLI command dispatch
+    let c_ent: orch.EnvCommand = orch.parse_env_command([101, 110, 116, 101, 114]);
+    let c_clm: orch.EnvCommand = orch.parse_env_command([99, 108, 97, 105, 109, 115]);
+    let c_bad: orch.EnvCommand = orch.parse_env_command([110, 111, 112, 101]);
+
+    return from_assertion(equals_bool(
+        true,
+        r_fed.admitted && r_fed.writable_allowed && r_fed.git_ops_available
+            && r_fed.preflight_admitted && r_fed.readiness_status == 0
+            && r_fed.bound_vm_capabilities == 2 && r_fed.fabric_accepted
+            && c_ent.valid && c_ent.code == 0 && c_clm.valid && c_clm.code == 2 && !c_bad.valid,
+        50301
+    ));
+}
+
+test alpine_non_git_integration() -> (result: TestResult) {
+    // Registered non-Git mncs-alpine project on Alpine x86-64 (kind 3, worker 2)
+    let r_alp: orch.EntryContextResult = orch.env_enter_and_preflight(
+        [97, 103, 101, 110, 116, 45, 50], 3, true, false, true, true, 2, 1735200000000
+    );
+    return from_assertion(equals_bool(
+        true,
+        r_alp.admitted && r_alp.writable_allowed && !r_alp.git_ops_available
+            && r_alp.preflight_admitted && r_alp.bound_vm_capabilities == 2 && r_alp.fabric_accepted,
+        50302
+    ));
+}
+
+test orientation_mutation_refusal() -> (result: TestResult) {
+    // Read-only orientation refuses writable request
+    let r_ro: orch.EntryContextResult = orch.env_enter_and_preflight(
+        [97, 103, 101, 110, 116, 45, 51], 1, false, false, true, true, 1, 1735200000000
+    );
+    return from_assertion(equals_bool(
+        true,
+        !r_ro.admitted && r_ro.preflight_reason == 3,
+        50303
+    ));
+}

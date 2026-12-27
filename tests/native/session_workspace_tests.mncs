@@ -1,0 +1,71 @@
+mncs 0.19;
+
+module mncs.environment.tests.session_workspace;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.environment.session.v1 as env_sess;
+use mncs.environment.workspace.v1 as env_ws;
+
+test session_lifecycle_scratch_and_handoff() -> (result: TestResult) {
+    let s0: env_sess.EnvironmentSession = env_sess.session_enter(
+        [115, 49], [105, 49], [97, 103, 101, 110, 116, 45, 97], 1
+    );
+    let s1: env_sess.EnvironmentSession = env_sess.scratch_allocate(s0, [99, 97, 114, 103, 111], 65536);
+    // Checkpoint retains scratch
+    let s2: env_sess.EnvironmentSession = env_sess.session_checkpoint(s1);
+    // Handoff to agent-b retains scratch
+    let s3: env_sess.EnvironmentSession = env_sess.session_handoff(s2, [97, 103, 101, 110, 116, 45, 98]);
+    // Unauthorized agent-c refused continuation
+    let s_deny: env_sess.EnvironmentSession = env_sess.session_continue(s3, [97, 103, 101, 110, 116, 45, 99]);
+    // Authorized agent-b resumes and completes -> scratch auto-cleaned
+    let s4: env_sess.EnvironmentSession = env_sess.session_continue(s3, [97, 103, 101, 110, 116, 45, 98]);
+    let s5: env_sess.EnvironmentSession = env_sess.session_complete(s4);
+    // Completed session refuses further continuation
+    let s_term: env_sess.EnvironmentSession = env_sess.session_continue(s5, [97, 103, 101, 110, 116, 45, 98]);
+
+    return from_assertion(equals_bool(
+        true,
+        s0.last_transition_ok && s1.scratch.active && !s1.scratch.cleaned
+            && s2.lifecycle == 1 && s2.scratch.active
+            && s3.lifecycle == 2 && s3.scratch.active
+            && !s_deny.last_transition_ok
+            && s4.last_transition_ok && s4.lifecycle == 0
+            && s5.lifecycle == 3 && !s5.scratch.active && s5.scratch.cleaned
+            && !s_term.last_transition_ok,
+        50001
+    ));
+}
+
+test workspace_selection_and_non_git_alpine_transitions() -> (result: TestResult) {
+    let d1: [byte; 32] = [1; 32];
+    let d2: [byte; 32] = [2; 32];
+    let alpine_proj: env_ws.ProjectCheckout = env_ws.ProjectCheckout {
+        repo_hash: 77, checkout_hash: 101, kind: 3, dirty: false,
+        writable_declared: true, safe_boundary: true, tree_digest: d1
+    };
+    // Local environment.json allows writable non-Git project, Git ops remain false
+    let sel_ok: env_ws.SelectionDecision = env_ws.select_project(false, true, alpine_proj, true);
+    // Read-only orientation refuses writable request (code 3)
+    let sel_ro: env_ws.SelectionDecision = env_ws.select_project(false, false, alpine_proj, true);
+    // Unsafe symlink boundary refused (code 1)
+    let sel_bad: env_ws.SelectionDecision = env_ws.select_project(true, true, env_ws.ProjectCheckout { ..alpine_proj, safe_boundary: false }, false);
+
+    // Transitions: unchanged (0), content_changed (1), checkout_changed (2), unavailable (3)
+    let ev0: env_ws.ObservationEvent = env_ws.observe_transition(alpine_proj, alpine_proj, true);
+    let ev1: env_ws.ObservationEvent = env_ws.observe_transition(alpine_proj, env_ws.ProjectCheckout { ..alpine_proj, tree_digest: d2 }, true);
+    let ev2: env_ws.ObservationEvent = env_ws.observe_transition(alpine_proj, env_ws.ProjectCheckout { ..alpine_proj, checkout_hash: 202 }, true);
+    let ev3: env_ws.ObservationEvent = env_ws.observe_transition(alpine_proj, alpine_proj, false);
+
+    return from_assertion(equals_bool(
+        true,
+        sel_ok.accepted && sel_ok.writable_allowed && !sel_ok.git_ops_available
+            && !sel_ro.accepted && sel_ro.refusal_code == 3
+            && !sel_bad.accepted && sel_bad.refusal_code == 1
+            && ev0.event_kind == 0 && !ev0.invalidate_coherence
+            && ev1.event_kind == 1 && ev1.invalidate_coherence
+            && ev2.event_kind == 2 && ev2.invalidate_coherence
+            && ev3.event_kind == 3 && ev3.retain_historical_catalogue,
+        50002
+    ));
+}

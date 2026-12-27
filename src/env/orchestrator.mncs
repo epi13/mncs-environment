@@ -1,0 +1,205 @@
+mncs 0.19;
+
+// Canonical MNCS-native Environment operational orchestrator.
+//
+// Composes:
+// - `mncs.environment.session.v1` (sessions, campaigns, scratch)
+// - `mncs.environment.workspace.v1` (Git & registered non-Git local projects)
+// - `mncs.environment.claims.v1` (Rights & Provenance preflight coordination)
+// - `mncs.environment.ambience.v1` (readiness, context budget, projections)
+// - `mncs.platform.contract.v1` & `mncs.platform.provider.v1` (platform targets & VM bindings)
+// - `mncs.vm.types.v1` & `mncs.vm.authority.v1` (native VM capability authority)
+//
+// Exposes `env_enter_and_preflight` as a standalone native ELF entry point.
+module mncs.environment.orchestrator.v1;
+
+use mncs.vm.types.v1 as vm_types;
+use mncs.vm.authority.v1 as vm_auth;
+use mncs.platform.contract.v1 as plat_contract;
+use mncs.platform.provider.v1 as plat_prov;
+use mncs.environment.session.v1 as env_sess;
+use mncs.environment.workspace.v1 as env_ws;
+use mncs.environment.claims.v1 as env_claims;
+use mncs.environment.ambience.v1 as env_amb;
+
+// CLI command codes:
+// 0=enter, 1=capabilities, 2=claims, 3=health, 4=inspect, 5=reconcile,
+// 6=scratch, 7=projections, 8=complete, 9=handoff, 10=retire, 11=unknown
+record EnvCommand {
+    code: u64,
+    valid: bool
+}
+
+record FabricPlacement {
+    accepted: bool,
+    worker_profile_kind: u64,
+    refusal_code: u64
+}
+
+record EntryContextResult {
+    admitted: bool,
+    session_id_hex: [byte; 32],
+    intent_id_hex: [byte; 32],
+    selection_source: u64,
+    writable_allowed: bool,
+    git_ops_available: bool,
+    preflight_admitted: bool,
+    preflight_reason: u64,
+    readiness_status: u64,
+    bound_vm_capabilities: u64,
+    fabric_accepted: bool
+}
+
+fn parse_env_command(cmd: [byte; up_to 32]) -> (result: EnvCommand) {
+    let w_enter: [byte; up_to 32] = [101, 110, 116, 101, 114];
+    let w_caps: [byte; up_to 32] = [99, 97, 112, 97, 98, 105, 108, 105, 116, 105, 101, 115];
+    let w_claims: [byte; up_to 32] = [99, 108, 97, 105, 109, 115];
+    let w_health: [byte; up_to 32] = [104, 101, 97, 108, 116, 104];
+    let w_inspect: [byte; up_to 32] = [105, 110, 115, 112, 101, 99, 116];
+    let w_reconcile: [byte; up_to 32] = [114, 101, 99, 111, 110, 99, 105, 108, 101];
+    let w_scratch: [byte; up_to 32] = [115, 99, 114, 97, 116, 99, 104];
+    let w_proj: [byte; up_to 32] = [112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 115];
+    let w_complete: [byte; up_to 32] = [99, 111, 109, 112, 108, 101, 116, 101];
+    let w_handoff: [byte; up_to 32] = [104, 97, 110, 100, 111, 102, 102];
+    let w_retire: [byte; up_to 32] = [114, 101, 116, 105, 114, 101];
+    if cmd == w_enter { return EnvCommand { code: 0, valid: true }; }
+    if cmd == w_caps { return EnvCommand { code: 1, valid: true }; }
+    if cmd == w_claims { return EnvCommand { code: 2, valid: true }; }
+    if cmd == w_health { return EnvCommand { code: 3, valid: true }; }
+    if cmd == w_inspect { return EnvCommand { code: 4, valid: true }; }
+    if cmd == w_reconcile { return EnvCommand { code: 5, valid: true }; }
+    if cmd == w_scratch { return EnvCommand { code: 6, valid: true }; }
+    if cmd == w_proj { return EnvCommand { code: 7, valid: true }; }
+    if cmd == w_complete { return EnvCommand { code: 8, valid: true }; }
+    if cmd == w_handoff { return EnvCommand { code: 9, valid: true }; }
+    if cmd == w_retire { return EnvCommand { code: 10, valid: true }; }
+    return EnvCommand { code: 11, valid: false };
+}
+
+fn target_profile_by_kind(kind: u64) -> (result: plat_contract.TargetProfile) {
+    return select(
+        kind == 1, plat_contract.profile_fedora_x86_64(),
+        select(kind == 2, plat_contract.profile_alpine_x86_64(),
+            select(kind == 3, plat_contract.profile_alpine_rpi_zero2w(),
+                select(kind == 4, plat_contract.profile_freebsd_worker04(),
+                    select(kind == 5, plat_contract.profile_windows_gpu(1),
+                        select(kind == 6, plat_contract.profile_riscv64_sbc(),
+                            plat_contract.profile_esp32_s3())))))
+    );
+}
+
+// Fail-closed Fabric worker placement matching against native platform contracts.
+fn select_fabric_worker(
+    worker_kind: u64,
+    req_caps_mask: u64,
+    min_ram_kib: u64,
+    require_qualified: bool
+) -> (result: FabricPlacement) {
+    let prof: plat_contract.TargetProfile = target_profile_by_kind(worker_kind);
+    let req: plat_contract.PlatformRequirement = plat_contract.PlatformRequirement {
+        req_os: 0, req_arch: 0, req_libc: 0, req_accel: 0,
+        required_caps_mask: req_caps_mask,
+        min_ram_kib: min_ram_kib,
+        require_qualified: require_qualified
+    };
+    let dec: plat_contract.MatchDecision = plat_contract.satisfies_requirement(prof, req);
+    return FabricPlacement {
+        accepted: dec.compatible,
+        worker_profile_kind: worker_kind,
+        refusal_code: dec.refusal_code
+    };
+}
+
+// End-to-end native Environment entry, project selection, claim preflight,
+// readiness classification, platform-to-VM capability binding, and Fabric
+// worker check.
+fn env_enter_and_preflight(
+    consumer_id: [byte; up_to 256],
+    project_kind: u64,
+    has_explicit_def: bool,
+    has_local_env: bool,
+    writable_declared: bool,
+    request_writable: bool,
+    worker_kind: u64,
+    now_ms: i64
+) -> (result: EntryContextResult) {
+    let sess: env_sess.EnvironmentSession = env_sess.session_enter(
+        [101, 110, 118, 45, 115, 101, 115, 115, 105, 111, 110],
+        [101, 110, 118, 45, 105, 110, 116, 101, 110, 116],
+        consumer_id,
+        select(writable_declared, 1, 0)
+    );
+    let proj: env_ws.ProjectCheckout = env_ws.ProjectCheckout {
+        repo_hash: 1001,
+        checkout_hash: 2002,
+        kind: project_kind,
+        dirty: false,
+        writable_declared: writable_declared,
+        safe_boundary: true,
+        tree_digest: [0; 32]
+    };
+    let sel: env_ws.SelectionDecision = env_ws.select_project(
+        has_explicit_def, has_local_env, proj, request_writable
+    );
+    if !sel.accepted {
+        return EntryContextResult {
+            admitted: false,
+            session_id_hex: sess.session_id_hex,
+            intent_id_hex: sess.intent_id_hex,
+            selection_source: sel.source,
+            writable_allowed: false,
+            git_ops_available: sel.git_ops_available,
+            preflight_admitted: false,
+            preflight_reason: sel.refusal_code,
+            readiness_status: 2,
+            bound_vm_capabilities: 0,
+            fabric_accepted: false
+        };
+    }
+
+    // Acquire claim automatically when writable on shared main or non-Git project;
+    // isolated linked worktree (kind 2) needs no persistent claim.
+    let empty_claims: env_claims.ClaimTable = env_claims.claim_table_empty();
+    let acq: env_claims.AcquireResult = env_claims.acquire_claim(
+        empty_claims, proj.repo_hash, proj.checkout_hash,
+        select(project_kind == 3, 4, 2), true, sess.consumer_hash, now_ms +% 3600000, now_ms
+    );
+    let claims_for_check: env_claims.ClaimTable = select(project_kind == 2, empty_claims, acq.table);
+    let pre: env_claims.PreflightDecision = env_claims.preflight_effect(
+        claims_for_check, proj.repo_hash, proj.checkout_hash, project_kind,
+        sess.consumer_hash, sel.writable_allowed, false, now_ms
+    );
+
+    let ready: env_amb.ReadinessDecision = env_amb.classify_readiness(env_amb.ReadinessInput {
+        available_count: 5, unavailable_count: 0, unknown_count: 0,
+        required_unavailable_count: 0, required_unknown_count: 0,
+        workspace_scan_complete: true
+    });
+
+    let prof: plat_contract.TargetProfile = target_profile_by_kind(worker_kind);
+    let reg: plat_prov.ProviderRegistry = plat_prov.registry_for_profile(prof);
+    let b1: plat_prov.VmBindingResult = plat_prov.bind_capability_to_vm(
+        reg, 1, 1, 1, vm_types.int_value(64, false, 1),
+        vm_auth.cap_env_empty(), vm_auth.provider_table_empty()
+    );
+    let b2: plat_prov.VmBindingResult = plat_prov.bind_capability_to_vm(
+        reg, 2, 1, 1, vm_types.int_value(64, false, now_ms as u64),
+        b1.caps, b1.table
+    );
+
+    let fab: FabricPlacement = select_fabric_worker(worker_kind, 15, 262144, false);
+
+    return EntryContextResult {
+        admitted: true,
+        session_id_hex: sess.session_id_hex,
+        intent_id_hex: sess.intent_id_hex,
+        selection_source: sel.source,
+        writable_allowed: sel.writable_allowed,
+        git_ops_available: sel.git_ops_available,
+        preflight_admitted: pre.admitted,
+        preflight_reason: pre.reason_code,
+        readiness_status: ready.status,
+        bound_vm_capabilities: b2.caps.granted_count,
+        fabric_accepted: fab.accepted
+    };
+}

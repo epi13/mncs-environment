@@ -1,0 +1,48 @@
+mncs 0.19;
+
+module mncs.environment.tests.claims_rights;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.environment.claims.v1 as claims;
+
+test claims_preflight_cas_transfer_and_retirement() -> (result: TestResult) {
+    let now: i64 = 10000;
+    let empty: claims.ClaimTable = claims.claim_table_empty();
+
+    // 1. Isolated linked worktree (kind 2) needs no persistent claim for ordinary writes
+    let pre_wt: claims.PreflightDecision = claims.preflight_effect(empty, 1, 20, 2, 100, true, false, now);
+    // 2. Shared main (kind 1) requires a live claim (refusal 1)
+    let pre_main_no: claims.PreflightDecision = claims.preflight_effect(empty, 1, 10, 1, 100, true, false, now);
+    // 3. Whole-tree Doctor on worktree also requires a live claim (refusal 1)
+    let pre_doc_no: claims.PreflightDecision = claims.preflight_effect(empty, 1, 20, 2, 100, true, true, now);
+
+    // 4. Session 100 acquires claim on main; session 200 sees foreign conflict (refusal 2)
+    let acq: claims.AcquireResult = claims.acquire_claim(empty, 1, 10, 2, true, 100, 20000, now);
+    let pre_main_ok: claims.PreflightDecision = claims.preflight_effect(acq.table, 1, 10, 1, 100, true, false, now);
+    let pre_foreign: claims.PreflightDecision = claims.preflight_effect(acq.table, 1, 10, 1, 200, true, false, now);
+
+    // 5. After expiry (now = 25000), claim is no longer live -> no foreign conflict
+    let pre_exp_wt: claims.PreflightDecision = claims.preflight_effect(acq.table, 1, 10, 2, 200, true, false, 25000);
+
+    // 6. CAS transfer to session 200 succeeds with gen=1, fails with stale gen=1
+    let tr_ok: claims.AcquireResult = claims.transfer_claim(acq.table, acq.claim_idx, 1, 200, 30000);
+    let tr_stale: claims.AcquireResult = claims.transfer_claim(tr_ok.table, acq.claim_idx, 1, 300, 40000);
+
+    // 7. Worktree retirement: clean merged Git worktree ok; dirty or non-Git refused (code 5)
+    let ret_ok: claims.PreflightDecision = claims.preflight_retire(empty, 1, 20, 100, true, true, true, true, now);
+    let ret_dirty: claims.PreflightDecision = claims.preflight_retire(empty, 1, 20, 100, true, false, true, true, now);
+    let ret_nongit: claims.PreflightDecision = claims.preflight_retire(empty, 1, 20, 100, true, true, true, false, now);
+
+    return from_assertion(equals_bool(
+        true,
+        pre_wt.admitted && !pre_main_no.admitted && pre_main_no.reason_code == 1
+            && !pre_doc_no.admitted && pre_doc_no.reason_code == 1
+            && acq.ok && pre_main_ok.admitted && !pre_foreign.admitted && pre_foreign.reason_code == 2
+            && pre_exp_wt.admitted
+            && tr_ok.ok && !tr_stale.ok
+            && ret_ok.admitted && !ret_dirty.admitted && ret_dirty.reason_code == 5
+            && !ret_nongit.admitted && ret_nongit.reason_code == 5,
+        50101
+    ));
+}

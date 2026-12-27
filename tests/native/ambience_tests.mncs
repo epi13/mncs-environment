@@ -1,0 +1,44 @@
+mncs 0.19;
+
+module mncs.environment.tests.ambience;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.environment.ambience.v1 as amb;
+
+test readiness_context_budget_and_projections() -> (result: TestResult) {
+    // 1. Readiness: ready (0), degraded (1), blocked (2)
+    let r_ok: amb.ReadinessDecision = amb.classify_readiness(amb.ReadinessInput {
+        available_count: 5, unavailable_count: 0, unknown_count: 0,
+        required_unavailable_count: 0, required_unknown_count: 0, workspace_scan_complete: true
+    });
+    let r_deg: amb.ReadinessDecision = amb.classify_readiness(amb.ReadinessInput {
+        available_count: 4, unavailable_count: 0, unknown_count: 1,
+        required_unavailable_count: 0, required_unknown_count: 0, workspace_scan_complete: true
+    });
+    let r_blk: amb.ReadinessDecision = amb.classify_readiness(amb.ReadinessInput {
+        available_count: 4, unavailable_count: 1, unknown_count: 0,
+        required_unavailable_count: 1, required_unknown_count: 0, workspace_scan_complete: true
+    });
+
+    // 2. Context budget compaction
+    let b0: amb.ContextBlock = amb.ContextBlock { expanded_bytes: 400, full_handle_bytes: 120, minimal_handle_bytes: 40, attention_count: 0, degraded: false };
+    let b1: amb.ContextBlock = amb.ContextBlock { expanded_bytes: 2000, full_handle_bytes: 400, minimal_handle_bytes: 80, attention_count: 0, degraded: false };
+    let b2: amb.ContextBlock = amb.ContextBlock { expanded_bytes: 3000, full_handle_bytes: 2000, minimal_handle_bytes: 100, attention_count: 0, degraded: false };
+    let plan: amb.ContextBudgetPlan = amb.plan_context_budget([b0, b1, b2], 1024, 2048, 8192, 2);
+
+    // 3. Projection epoch invalidation on repo change
+    let p_fresh: amb.ProjectionFreshness = amb.evaluate_projections(1, 3, 0, 0, false);
+    let p_stale: amb.ProjectionFreshness = amb.evaluate_projections(1, 3, 0, 0, true);
+
+    return from_assertion(equals_bool(
+        true,
+        r_ok.status == 0 && !r_ok.needs_reconcile
+            && r_deg.status == 1 && r_deg.needs_reconcile
+            && r_blk.status == 2 && r_blk.blocking_count == 1
+            && plan.valid && plan.modes[0] == 0 && plan.modes[1] == 1 && plan.modes[2] == 2
+            && plan.final_total_bytes == 900
+            && !p_fresh.reconcile_required && p_stale.reconcile_required && p_stale.epoch == 2 && p_stale.stale_count == 3,
+        50201
+    ));
+}

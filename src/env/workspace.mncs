@@ -1,0 +1,128 @@
+mncs 0.19;
+
+// Canonical MNCS-native workspace, project, and checkout discovery semantics.
+//
+// Preserves the authoritative `docs/ENTRY.md` contract:
+// - Selection precedence: explicit definition > closest `.mncs/environment.json` >
+//   read-only orientation (never inferring sibling mutation grants).
+// - Distinguishes Git checkouts (main vs isolated linked worktrees) from
+//   explicitly registered non-Git local projects (such as `mncs-alpine`).
+// - Emits structured repository observation transitions (`unchanged`,
+//   `content_changed`, `checkout_changed`, `unavailable`) and refuses symlink
+//   escapes or nested project boundary violations fail-closed.
+module mncs.environment.workspace.v1;
+
+// Project kind:
+// 0 = unknown/unregistered
+// 1 = git_main_checkout
+// 2 = git_linked_worktree
+// 3 = registered_non_git_project (e.g. mncs-alpine)
+
+// Selection source:
+// 1 = explicit_definition
+// 2 = local_environment_json
+// 3 = read_only_orientation
+
+// Repository observation event:
+// 0 = unchanged
+// 1 = content_changed
+// 2 = checkout_changed
+// 3 = unavailable
+
+record ProjectCheckout {
+    repo_hash: u64,
+    checkout_hash: u64,
+    kind: u64,
+    dirty: bool,
+    writable_declared: bool,
+    safe_boundary: bool,
+    tree_digest: [byte; 32]
+}
+
+record SelectionDecision {
+    accepted: bool,
+    source: u64,
+    writable_allowed: bool,
+    git_ops_available: bool,
+    // refusal: 0=ok, 1=unsafe_boundary, 2=unregistered_local_project, 3=mutation_denied_in_orientation
+    refusal_code: u64
+}
+
+record ObservationEvent {
+    event_kind: u64,
+    invalidate_coherence: bool,
+    retain_historical_catalogue: bool
+}
+
+fn select_project(
+    has_explicit_def: bool,
+    has_local_env_json: bool,
+    proj: ProjectCheckout,
+    request_writable: bool
+) -> (result: SelectionDecision) {
+    if !proj.safe_boundary {
+        return SelectionDecision {
+            accepted: false, source: 0, writable_allowed: false,
+            git_ops_available: false, refusal_code: 1
+        };
+    }
+    if proj.kind == 0 {
+        return SelectionDecision {
+            accepted: false, source: 0, writable_allowed: false,
+            git_ops_available: false, refusal_code: 2
+        };
+    }
+    let src: u64 = select(has_explicit_def, 1, select(has_local_env_json, 2, 3));
+    // Read-only orientation never infers mutation grants.
+    let writable_ok: bool = src != 3 && proj.writable_declared;
+    if request_writable && !writable_ok {
+        return SelectionDecision {
+            accepted: false, source: src, writable_allowed: false,
+            git_ops_available: proj.kind == 1 || proj.kind == 2,
+            refusal_code: 3
+        };
+    }
+    return SelectionDecision {
+        accepted: true,
+        source: src,
+        writable_allowed: writable_ok,
+        git_ops_available: proj.kind == 1 || proj.kind == 2,
+        refusal_code: 0
+    };
+}
+
+// Observe a repository snapshot transition without fabricating branch/commit facts
+// for non-Git registered local projects.
+fn observe_transition(
+    prev: ProjectCheckout,
+    curr: ProjectCheckout,
+    curr_present: bool
+) -> (result: ObservationEvent) {
+    if !curr_present || !curr.safe_boundary || curr.repo_hash != prev.repo_hash {
+        return ObservationEvent {
+            event_kind: 3,
+            invalidate_coherence: true,
+            retain_historical_catalogue: true
+        };
+    }
+    if curr.checkout_hash != prev.checkout_hash {
+        return ObservationEvent {
+            event_kind: 2,
+            invalidate_coherence: true,
+            retain_historical_catalogue: false
+        };
+    }
+    let same_tree: bool = curr.tree_digest == prev.tree_digest;
+    if !same_tree {
+        return ObservationEvent {
+            event_kind: 1,
+            invalidate_coherence: true,
+            retain_historical_catalogue: false
+        };
+    }
+    return ObservationEvent {
+        event_kind: 0,
+        invalidate_coherence: false,
+        retain_historical_catalogue: false
+    };
+}

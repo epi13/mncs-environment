@@ -1,0 +1,187 @@
+mncs 0.19;
+
+// Canonical MNCS-native Environment session, campaign, and disposable scratch
+// workspace lifecycle.
+//
+// Owns deterministic session/intent identity derivation (via `mncs.std.sha256.v1`
+// and `mncs.std.hex.v1`), lifecycle state transitions (active -> checkpointed |
+// handed_off | completed | failed), and automatic scratch cleanup rules
+// (cleaned on completion or failure; retained on checkpoint or handoff).
+module mncs.environment.session.v1;
+
+use mncs.std.sha256.v1 as sha256;
+use mncs.std.hex.v1 as hex;
+
+// Lifecycle states:
+// 0 = active
+// 1 = checkpointed
+// 2 = handed_off
+// 3 = completed
+// 4 = failed
+
+record ScratchAllocation {
+    active: bool,
+    cleaned: bool,
+    label_hash: u64,
+    bytes_reserved: u64
+}
+
+record EnvironmentSession {
+    session_id_hex: [byte; 32],
+    intent_id_hex: [byte; 32],
+    consumer_hash: u64,
+    lifecycle: u64,
+    generation: u64,
+    writable_repo_count: u64,
+    scratch: ScratchAllocation,
+    handoff_target_hash: u64,
+    last_transition_ok: bool
+}
+
+fn fnv1a_bytes(data: [byte; up_to 256]) -> (result: u64) {
+    iterate i over data carrying h: u64 = 14695981039346656037 {
+        next h = (h ^ (data[i] as u64)) *% 1099511628211;
+    }
+    return h;
+}
+
+// Derive two independent 128-bit lowercase hex identities (session_id from
+// bytes 0..16, intent_id from bytes 16..32) from a single SHA-256 digest.
+fn encode_second_half_32(digest: [byte; 32]) -> (result: [byte; 32]) {
+    iterate i up_to 16 carrying out: [byte; 32] = [0; 32] {
+        let b: u64 = digest[16 +% i] as u64;
+        let out1: [byte; 32] = replace(out, i *% 2, hex.encode_nibble((b >> 4) & 15));
+        next out = replace(out1, (i *% 2) +% 1, hex.encode_nibble(b & 15));
+    }
+    return out;
+}
+
+fn session_enter(
+    session_seed: [byte; up_to 1024],
+    intent_seed: [byte; up_to 1024],
+    consumer_id: [byte; up_to 256],
+    writable_repo_count: u64
+) -> (result: EnvironmentSession) {
+    let dig: [byte; 32] = sha256.digest_standard(session_seed);
+    let sid: [byte; 32] = hex.encode_fingerprint_32(dig);
+    let iid: [byte; 32] = encode_second_half_32(dig);
+    return EnvironmentSession {
+        session_id_hex: sid,
+        intent_id_hex: iid,
+        consumer_hash: fnv1a_bytes(consumer_id),
+        lifecycle: 0,
+        generation: 1,
+        writable_repo_count: writable_repo_count,
+        scratch: ScratchAllocation { active: false, cleaned: false, label_hash: 0, bytes_reserved: 0 },
+        handoff_target_hash: 0,
+        last_transition_ok: true
+    };
+}
+
+// Continue an existing active, checkpointed, or handed-off session.
+// Completed (3) and failed (4) sessions are terminal and refuse continuation.
+fn session_continue(sess: EnvironmentSession, consumer_id: [byte; up_to 256]) -> (result: EnvironmentSession) {
+    if sess.lifecycle == 3 || sess.lifecycle == 4 {
+        return EnvironmentSession { ..sess, last_transition_ok: false };
+    }
+    let caller_h: u64 = fnv1a_bytes(consumer_id);
+    // Handoff allows either the original consumer or the named handoff target.
+    let authorized: bool = sess.lifecycle != 2
+        || caller_h == sess.consumer_hash
+        || caller_h == sess.handoff_target_hash;
+    if !authorized {
+        return EnvironmentSession { ..sess, last_transition_ok: false };
+    }
+    return EnvironmentSession {
+        ..sess,
+        consumer_hash: caller_h,
+        lifecycle: 0,
+        generation: sess.generation +% 1,
+        last_transition_ok: true
+    };
+}
+
+fn scratch_allocate(
+    sess: EnvironmentSession,
+    label: [byte; up_to 256],
+    bytes_reserved: u64
+) -> (result: EnvironmentSession) {
+    if sess.lifecycle != 0 {
+        return EnvironmentSession { ..sess, last_transition_ok: false };
+    }
+    return EnvironmentSession {
+        ..sess,
+        scratch: ScratchAllocation {
+            active: true,
+            cleaned: false,
+            label_hash: fnv1a_bytes(label),
+            bytes_reserved: bytes_reserved
+        },
+        last_transition_ok: true
+    };
+}
+
+// Checkpoint retains scratch allocations for later resumption.
+fn session_checkpoint(sess: EnvironmentSession) -> (result: EnvironmentSession) {
+    if sess.lifecycle != 0 {
+        return EnvironmentSession { ..sess, last_transition_ok: false };
+    }
+    return EnvironmentSession {
+        ..sess,
+        lifecycle: 1,
+        generation: sess.generation +% 1,
+        last_transition_ok: true
+    };
+}
+
+// Handoff retains scratch allocations and records the receiving consumer.
+fn session_handoff(sess: EnvironmentSession, target_consumer: [byte; up_to 256]) -> (result: EnvironmentSession) {
+    if sess.lifecycle != 0 && sess.lifecycle != 1 {
+        return EnvironmentSession { ..sess, last_transition_ok: false };
+    }
+    return EnvironmentSession {
+        ..sess,
+        lifecycle: 2,
+        generation: sess.generation +% 1,
+        handoff_target_hash: fnv1a_bytes(target_consumer),
+        last_transition_ok: true
+    };
+}
+
+// Complete automatically marks session-owned scratch allocations cleaned.
+fn session_complete(sess: EnvironmentSession) -> (result: EnvironmentSession) {
+    if sess.lifecycle != 0 {
+        return EnvironmentSession { ..sess, last_transition_ok: false };
+    }
+    let next_scratch: ScratchAllocation = ScratchAllocation {
+        ..sess.scratch,
+        active: false,
+        cleaned: sess.scratch.active || sess.scratch.cleaned
+    };
+    return EnvironmentSession {
+        ..sess,
+        lifecycle: 3,
+        generation: sess.generation +% 1,
+        scratch: next_scratch,
+        last_transition_ok: true
+    };
+}
+
+// Fail also marks session-owned scratch allocations cleaned.
+fn session_fail(sess: EnvironmentSession) -> (result: EnvironmentSession) {
+    if sess.lifecycle == 3 || sess.lifecycle == 4 {
+        return EnvironmentSession { ..sess, last_transition_ok: false };
+    }
+    let next_scratch: ScratchAllocation = ScratchAllocation {
+        ..sess.scratch,
+        active: false,
+        cleaned: sess.scratch.active || sess.scratch.cleaned
+    };
+    return EnvironmentSession {
+        ..sess,
+        lifecycle: 4,
+        generation: sess.generation +% 1,
+        scratch: next_scratch,
+        last_transition_ok: true
+    };
+}

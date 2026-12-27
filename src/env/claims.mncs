@@ -1,0 +1,224 @@
+mncs 0.19;
+
+// Canonical MNCS-native Rights, Claims, and Preflight Coordination.
+//
+// Preserves authoritative Rights and Provenance semantics without introducing
+// arbitrary governance gates or model-specific restrictions:
+// - Scope kinds: 1=repository, 2=worktree, 3=paths, 4=project (non-Git).
+// - Effective status evaluates expiry against current wall-clock ms.
+// - Isolated non-main linked worktree effects do not require a persistent claim;
+//   shared `main` and whole-tree Doctor remediation remain claim-gated.
+// - CAS generation guards prevent concurrent clobbering; handoff transfers
+//   ownership cleanly without losing continuity.
+module mncs.environment.claims.v1;
+
+record WorkspaceClaim {
+    active: bool,
+    repo_hash: u64,
+    checkout_hash: u64,
+    scope_kind: u64,
+    exclusive: bool,
+    owner_session_hash: u64,
+    generation: u64,
+    expires_at_ms: i64
+}
+
+record ClaimTable {
+    entries: [WorkspaceClaim; 16],
+    count: u64
+}
+
+record PreflightDecision {
+    admitted: bool,
+    // reason: 0=ok, 1=claim_required_on_shared_main, 2=foreign_claim_conflict,
+    //         3=writable_right_absent, 4=cas_generation_mismatch, 5=retirement_ineligible
+    reason_code: u64,
+    conflicting_claim_idx: u64
+}
+
+fn blank_claim() -> (result: WorkspaceClaim) {
+    return WorkspaceClaim {
+        active: false, repo_hash: 0, checkout_hash: 0, scope_kind: 0,
+        exclusive: false, owner_session_hash: 0, generation: 0, expires_at_ms: 0
+    };
+}
+
+fn claim_table_empty() -> (result: ClaimTable) {
+    return ClaimTable { entries: [blank_claim(); 16], count: 0 };
+}
+
+fn claim_is_live(c: WorkspaceClaim, now_ms: i64) -> (result: bool) {
+    return c.active && c.expires_at_ms > now_ms;
+}
+
+fn claim_conflicts(
+    existing: WorkspaceClaim,
+    repo_hash: u64,
+    checkout_hash: u64,
+    caller_session_hash: u64,
+    now_ms: i64
+) -> (result: bool) {
+    if !claim_is_live(existing, now_ms) { return false; }
+    if existing.owner_session_hash == caller_session_hash { return false; }
+    if existing.repo_hash != repo_hash { return false; }
+    // Exclusive repository-wide claim blocks all checkouts; worktree/project claim blocks same checkout.
+    if existing.scope_kind == 1 && existing.exclusive { return true; }
+    return existing.checkout_hash == checkout_hash;
+}
+
+fn find_foreign_conflict(
+    table: ClaimTable,
+    repo_hash: u64,
+    checkout_hash: u64,
+    caller_session_hash: u64,
+    now_ms: i64
+) -> (result: u64) {
+    iterate i up_to 16 carrying hit: u64 = 16 {
+        if i >= table.count || hit < 16 { return hit; }
+        let c: WorkspaceClaim = table.entries[i];
+        let conf: bool = claim_conflicts(c, repo_hash, checkout_hash, caller_session_hash, now_ms);
+        next hit = select(conf, i, hit);
+    }
+    return hit;
+}
+
+fn caller_holds_live_claim(
+    table: ClaimTable,
+    repo_hash: u64,
+    checkout_hash: u64,
+    caller_session_hash: u64,
+    now_ms: i64
+) -> (result: bool) {
+    iterate i up_to 16 carrying held: bool = false {
+        if i >= table.count || held { return held; }
+        let c: WorkspaceClaim = table.entries[i];
+        let match_scope: bool = c.repo_hash == repo_hash
+            && (c.scope_kind == 1 || c.checkout_hash == checkout_hash);
+        next held = claim_is_live(c, now_ms) && c.owner_session_hash == caller_session_hash && match_scope;
+    }
+    return held;
+}
+
+// Acquire a claim if no foreign live conflict exists.
+record AcquireResult {
+    ok: bool,
+    table: ClaimTable,
+    claim_idx: u64,
+    conflict_idx: u64
+}
+
+fn acquire_claim(
+    table: ClaimTable,
+    repo_hash: u64,
+    checkout_hash: u64,
+    scope_kind: u64,
+    exclusive: bool,
+    owner_session_hash: u64,
+    expires_at_ms: i64,
+    now_ms: i64
+) -> (result: AcquireResult) {
+    let conf: u64 = find_foreign_conflict(table, repo_hash, checkout_hash, owner_session_hash, now_ms);
+    if conf < 16 || table.count >= 16 {
+        return AcquireResult { ok: false, table: table, claim_idx: 16, conflict_idx: conf };
+    }
+    let idx: u64 = table.count;
+    let c: WorkspaceClaim = WorkspaceClaim {
+        active: true,
+        repo_hash: repo_hash,
+        checkout_hash: checkout_hash,
+        scope_kind: scope_kind,
+        exclusive: exclusive,
+        owner_session_hash: owner_session_hash,
+        generation: 1,
+        expires_at_ms: expires_at_ms
+    };
+    return AcquireResult {
+        ok: true,
+        table: ClaimTable { entries: replace(table.entries, idx, c), count: idx +% 1 },
+        claim_idx: idx,
+        conflict_idx: 16
+    };
+}
+
+// CAS-protected claim transfer for clean campaign handoff.
+fn transfer_claim(
+    table: ClaimTable,
+    claim_idx: u64,
+    expected_generation: u64,
+    new_owner_session_hash: u64,
+    new_expires_at_ms: i64
+) -> (result: AcquireResult) {
+    if claim_idx >= table.count {
+        return AcquireResult { ok: false, table: table, claim_idx: 16, conflict_idx: 16 };
+    }
+    let c: WorkspaceClaim = table.entries[claim_idx];
+    if !c.active || c.generation != expected_generation {
+        return AcquireResult { ok: false, table: table, claim_idx: 16, conflict_idx: 16 };
+    }
+    let updated: WorkspaceClaim = WorkspaceClaim {
+        ..c,
+        owner_session_hash: new_owner_session_hash,
+        generation: c.generation +% 1,
+        expires_at_ms: new_expires_at_ms
+    };
+    return AcquireResult {
+        ok: true,
+        table: ClaimTable { ..table, entries: replace(table.entries, claim_idx, updated) },
+        claim_idx: claim_idx,
+        conflict_idx: 16
+    };
+}
+
+// Unified preflight check for effect execution.
+// checkout_kind: 1=git_main, 2=git_linked_worktree, 3=registered_non_git
+fn preflight_effect(
+    table: ClaimTable,
+    repo_hash: u64,
+    checkout_hash: u64,
+    checkout_kind: u64,
+    caller_session_hash: u64,
+    writable_right: bool,
+    is_whole_tree_doctor: bool,
+    now_ms: i64
+) -> (result: PreflightDecision) {
+    if !writable_right {
+        return PreflightDecision { admitted: false, reason_code: 3, conflicting_claim_idx: 16 };
+    }
+    let conf: u64 = find_foreign_conflict(table, repo_hash, checkout_hash, caller_session_hash, now_ms);
+    if conf < 16 {
+        return PreflightDecision { admitted: false, reason_code: 2, conflicting_claim_idx: conf };
+    }
+    // Isolated non-main linked worktree effects do not require a persistent claim
+    // unless performing whole-tree Doctor remediation.
+    let needs_claim: bool = checkout_kind != 2 || is_whole_tree_doctor;
+    if needs_claim && !caller_holds_live_claim(table, repo_hash, checkout_hash, caller_session_hash, now_ms) {
+        return PreflightDecision { admitted: false, reason_code: 1, conflicting_claim_idx: 16 };
+    }
+    return PreflightDecision { admitted: true, reason_code: 0, conflicting_claim_idx: 16 };
+}
+
+// Check worktree/branch retirement eligibility (requires writable right, clean
+// merged checkout, and no live foreign claims).
+fn preflight_retire(
+    table: ClaimTable,
+    repo_hash: u64,
+    checkout_hash: u64,
+    caller_session_hash: u64,
+    writable_right: bool,
+    is_clean: bool,
+    is_merged: bool,
+    is_git: bool,
+    now_ms: i64
+) -> (result: PreflightDecision) {
+    if !writable_right {
+        return PreflightDecision { admitted: false, reason_code: 3, conflicting_claim_idx: 16 };
+    }
+    if !is_git || !is_clean || !is_merged {
+        return PreflightDecision { admitted: false, reason_code: 5, conflicting_claim_idx: 16 };
+    }
+    let conf: u64 = find_foreign_conflict(table, repo_hash, checkout_hash, caller_session_hash, now_ms);
+    if conf < 16 {
+        return PreflightDecision { admitted: false, reason_code: 2, conflicting_claim_idx: conf };
+    }
+    return PreflightDecision { admitted: true, reason_code: 0, conflicting_claim_idx: 16 };
+}
