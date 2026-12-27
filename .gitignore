@@ -11,3 +11,6 @@ dist/
 /.worktrees/
 
 apps/.mncs/cache/
+
+# Transient native-application cache
+apps/.mncs/cache/

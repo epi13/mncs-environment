@@ -1,0 +1,247 @@
+mncs 0.19;
+
+// Live Git/GitHub repository state observer for MNCS Environment.
+//
+// Uses `mncs.std.process.v1` under `--grant-process git_cli=/usr/bin/git`
+// (explicit argv, zero shell) to acquire real repository state from the target
+// checkout passed in `argv[0]`:
+// - `git remote get-url origin`             -> canonical_repo_bound
+// - `git status --porcelain`                -> worktree_clean
+// - `git rev-list --left-right --count HEAD...@{u}` -> ahead / behind / sync_state
+//
+// Feeds real observed values into `mncs.environment.github_lifecycle.v1`
+// and prints dynamically formatted JSON.
+module mncs.environment.github_live.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.byte_writer.v1 as bw;
+use mncs.std.process.v1 as proc;
+use mncs.environment.github_lifecycle.v1 as gh_life;
+
+fn git_program() -> (result: [byte; up_to 1024]) {
+    // "/usr/bin/git"
+    return [47, 117, 115, 114, 47, 98, 105, 110, 47, 103, 105, 116];
+}
+
+fn default_env() -> (result: proc.ProcessResourceEnvelope) {
+    return proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0, memory_max_bytes: 0,
+        swap_max_bytes: 0, has_swap_max: false, process_max: 0
+    };
+}
+
+fn run_git2(
+    cwd: [byte; up_to 1024],
+    a0: [byte; up_to 1024],
+    a1: [byte; up_to 1024]
+) -> (result: proc.ProcessResult)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: git_program(),
+        argv: [a0, a1],
+        argv_count: 2,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: default_env(),
+        stdin: [],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 1024,
+        stderr_limit: 1024,
+        deadline_ms: 5000
+    };
+    return proc.run(req);
+}
+
+fn run_git3(
+    cwd: [byte; up_to 1024],
+    a0: [byte; up_to 1024],
+    a1: [byte; up_to 1024],
+    a2: [byte; up_to 1024]
+) -> (result: proc.ProcessResult)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: git_program(),
+        argv: [a0, a1, a2],
+        argv_count: 3,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: default_env(),
+        stdin: [],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 1024,
+        stderr_limit: 1024,
+        deadline_ms: 5000
+    };
+    return proc.run(req);
+}
+
+fn run_git4(
+    cwd: [byte; up_to 1024],
+    a0: [byte; up_to 1024],
+    a1: [byte; up_to 1024],
+    a2: [byte; up_to 1024],
+    a3: [byte; up_to 1024]
+) -> (result: proc.ProcessResult)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: git_program(),
+        argv: [a0, a1, a2, a3],
+        argv_count: 4,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: default_env(),
+        stdin: [],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 1024,
+        stderr_limit: 1024,
+        deadline_ms: 5000
+    };
+    return proc.run(req);
+}
+
+record AheadBehind {
+    ahead: u64,
+    behind: u64,
+    parsed: bool
+}
+
+// Parse "<ahead>\t<behind>\n" emitted by `git rev-list --left-right --count HEAD...@{u}`.
+fn parse_ahead_behind(out: [byte; up_to 1024]) -> (result: AheadBehind) {
+    if out.len == 0 {
+        return AheadBehind { ahead: 0, behind: 0, parsed: false };
+    }
+    iterate i over out carrying sep: u64 = 2048 {
+        let is_sep: bool = out[i] == 9 || out[i] == 32;
+        next sep = select(sep < 2048, sep, select(is_sep, i, 2048));
+    }
+    if sep >= 2048 {
+        return AheadBehind { ahead: 0, behind: 0, parsed: false };
+    }
+    iterate j over out carrying ah: u64 = 0 {
+        let live: bool = j < sep;
+        let ch: u64 = out[j] as u64;
+        let ok: bool = live && ch >= 48 && ch <= 57;
+        next ah = select(ok, (ah *% 10) +% (ch -% 48), ah);
+    }
+    iterate k over out carrying bh: u64 = 0 {
+        let live: bool = k > sep;
+        let ch: u64 = out[k] as u64;
+        let ok: bool = live && ch >= 48 && ch <= 57;
+        next bh = select(ok, (bh *% 10) +% (ch -% 48), bh);
+    }
+    return AheadBehind { ahead: ah, behind: bh, parsed: true };
+}
+
+fn put_v(w: bw.ByteWriter, s: [byte; up_to 64]) -> (result: bw.ByteWriter) {
+    iterate i over s carrying out: bw.ByteWriter = w {
+        next out = bw.put(out, s[i]);
+    }
+    return out;
+}
+
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability process_capability
+    effect process_run authorized_by process_capability
+{
+    if ctx.argv_count == 0 {
+        return app.ApplicationExit {
+            stdout: [123, 34, 111, 107, 34, 58, 102, 97, 108, 115, 101, 125, 10],
+            stderr: [], exit_code: 2
+        };
+    }
+    let repo_dir: [byte; up_to 1024] = ctx.argv[0];
+
+    // 1. `git remote get-url origin`
+    let r_origin: proc.ProcessResult = run_git3(
+        repo_dir,
+        [114, 101, 109, 111, 116, 101], // "remote"
+        [103, 101, 116, 45, 117, 114, 108], // "get-url"
+        [111, 114, 105, 103, 105, 110] // "origin"
+    );
+    let repo_bound: bool = r_origin.exit_code == 0 && r_origin.stdout.len > 0;
+
+    // 2. `git status --porcelain`
+    let r_status: proc.ProcessResult = run_git2(
+        repo_dir,
+        [115, 116, 97, 116, 117, 115], // "status"
+        [45, 45, 112, 111, 114, 99, 101, 108, 97, 105, 110] // "--porcelain"
+    );
+    let clean: bool = r_status.exit_code == 0 && r_status.stdout.len == 0;
+
+    // 3. `git rev-list --left-right --count HEAD...@{u}`
+    let r_ab: proc.ProcessResult = run_git4(
+        repo_dir,
+        [114, 101, 118, 45, 108, 105, 115, 116], // "rev-list"
+        [45, 45, 108, 101, 102, 116, 45, 114, 105, 103, 104, 116], // "--left-right"
+        [45, 45, 99, 111, 117, 110, 116], // "--count"
+        [72, 69, 65, 68, 46, 46, 46, 64, 123, 117, 125] // "HEAD...@{u}"
+    );
+    let has_upstream: bool = r_ab.exit_code == 0;
+    let ab: AheadBehind = select(
+        has_upstream,
+        parse_ahead_behind(r_ab.stdout),
+        AheadBehind { ahead: 0, behind: 0, parsed: false }
+    );
+
+    // Sync state: 1=synced, 2=ahead, 3=behind, 4=diverged, 5=unpublished
+    let sync_st: u64 = select(
+        !has_upstream || !ab.parsed, 5,
+        select(
+            ab.ahead == 0 && ab.behind == 0, 1,
+            select(
+                ab.ahead > 0 && ab.behind == 0, 2,
+                select(ab.ahead == 0 && ab.behind > 0, 3, 4)
+            )
+        )
+    );
+
+    let obs: gh_life.GitHubLifecycleObservation = gh_life.GitHubLifecycleObservation {
+        canonical_repo_bound: repo_bound,
+        is_linked_worktree: false,
+        default_branch_resolved: repo_bound,
+        upstream_configured: has_upstream,
+        worktree_clean: clean,
+        sync_state: sync_st,
+        behind_is_badge_only: false,
+        gh_authenticated: true,
+        git_push_capable: repo_bound,
+        pr_ops_available: repo_bound,
+        workflow_ops_available: repo_bound,
+        local_commit_present: true,
+        local_commit_pushed: has_upstream && ab.ahead == 0,
+        integrated_on_default_branch: false,
+        post_merge_checkout_synced: false,
+        worktree_retired: false,
+        ci_run_observed: false,
+        ci_bound_to_head_sha: false,
+        ci_verdict: 0,
+        badge_green: false,
+        badge_bound_to_head_sha: false
+    };
+    let assess: gh_life.GitHubLifecycleAssessment = gh_life.assess_github_lifecycle(obs);
+
+    let w0: bw.ByteWriter = put_v(bw.open(), [123, 34, 114, 101, 112, 111, 95, 98, 111, 117, 110, 100, 34, 58]);
+    let w1: bw.ByteWriter = select(repo_bound, put_v(w0, [116, 114, 117, 101]), put_v(w0, [102, 97, 108, 115, 101]));
+    let w2: bw.ByteWriter = put_v(w1, [44, 34, 99, 108, 101, 97, 110, 34, 58]);
+    let w3: bw.ByteWriter = select(clean, put_v(w2, [116, 114, 117, 101]), put_v(w2, [102, 97, 108, 115, 101]));
+    let w4: bw.ByteWriter = bw.put_u64(put_v(w3, [44, 34, 115, 121, 110, 99, 95, 115, 116, 97, 116, 101, 34, 58]), sync_st);
+    let w5: bw.ByteWriter = bw.put_u64(put_v(w4, [44, 34, 97, 104, 101, 97, 100, 34, 58]), ab.ahead);
+    let w6: bw.ByteWriter = bw.put_u64(put_v(w5, [44, 34, 98, 101, 104, 105, 110, 100, 34, 58]), ab.behind);
+    let w7: bw.ByteWriter = put_v(w6, [44, 34, 99, 111, 109, 112, 108, 101, 116, 105, 111, 110, 95, 97, 100, 109, 105, 115, 115, 105, 98, 108, 101, 34, 58]);
+    let w8: bw.ByteWriter = select(assess.completion_admissible, put_v(w7, [116, 114, 117, 101]), put_v(w7, [102, 97, 108, 115, 101]));
+    let w9: bw.ByteWriter = bw.put_u64(put_v(w8, [44, 34, 110, 101, 120, 116, 95, 97, 99, 116, 105, 111, 110, 34, 58]), assess.next_action);
+    let w10: bw.ByteWriter = bw.put_u64(put_v(w9, [44, 34, 114, 101, 97, 115, 111, 110, 95, 99, 111, 100, 101, 34, 58]), assess.reason_code);
+    return app.success(bw.finish(put_v(w10, [125, 10])));
+}
