@@ -14,6 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Historical compatibility replay of run 51264931291. The host tests
+  # and providers were retired. Current source is gated by native-entry.
   store-runtime:
     name: Build Store runtime
     runs-on: ubuntu-latest
@@ -22,6 +24,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: epi13/mncs-language
+          ref: 91d938825801e38822c253f51b067cc4171cb80d
           path: mncs-language
       - uses: dtolnay/rust-toolchain@stable
       - name: Build the selected CLI and retained embed library
@@ -47,36 +50,43 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: 9c7e6f5ea5ffb64c64abfe20b79ad6d999fce3e0
           path: mncs-environment
       - name: Check out required workspace providers
         uses: actions/checkout@v7
         with:
           repository: epi13/mncs-language
+          ref: 91d938825801e38822c253f51b067cc4171cb80d
           path: mncs-language
       - name: Check out compiler declarations
         uses: actions/checkout@v7
         with:
           repository: epi13/mncs-compiler
+          ref: b33b101fdb286fb14143aef0f78253d0dac47684
           path: mncs-compiler
       - name: Check out Store provider
         uses: actions/checkout@v7
         with:
           repository: epi13/mncs-store
+          ref: aba18d72105329c7f81f977e30ee5b1e80735af8
           path: mncs-store
       - name: Check out Rights and Provenance provider
         uses: actions/checkout@v7
         with:
           repository: epi13/mncs-rights-provenance
+          ref: eea155a425b90012ab2c4801562bfa7424aa7856
           path: mncs-rights-provenance
       - name: Check out Test provider
         uses: actions/checkout@v7
         with:
           repository: epi13/mncs-test
+          ref: 39304e66be28951cdd1b753389739911607ac933
           path: mncs-test
       - name: Check out Standard Library provider
         uses: actions/checkout@v7
         with:
           repository: epi13/mncs-stdlib
+          ref: 7f1d3bae9ab676c45b73811cdb2e5827658c69ff
           path: mncs-stdlib
       - uses: actions/download-artifact@v4
         with:
@@ -119,16 +129,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: 9c7e6f5ea5ffb64c64abfe20b79ad6d999fce3e0
           path: mncs-environment
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Check out proof providers
         run: |
-          git clone --depth 1 https://github.com/epi13/mncs-atlas.git "$GITHUB_WORKSPACE/mncs-atlas"
-          git clone --depth 1 https://github.com/epi13/mncs-language.git "$GITHUB_WORKSPACE/mncs-language"
-          git clone --depth 1 https://github.com/epi13/mncs-store.git "$GITHUB_WORKSPACE/mncs-store"
-          git clone --depth 1 https://github.com/epi13/mncs-stdlib.git "$GITHUB_WORKSPACE/mncs-stdlib"
+          git init -q mncs-atlas
+          git -C mncs-atlas fetch -q --depth 1 https://github.com/epi13/mncs-atlas.git 02988e016c5fd20d0bacbb1b3b48751ca1bbc90e
+          git -C mncs-atlas checkout -q --detach FETCH_HEAD
+          git init -q mncs-language
+          git -C mncs-language fetch -q --depth 1 https://github.com/epi13/mncs-language.git 91d938825801e38822c253f51b067cc4171cb80d
+          git -C mncs-language checkout -q --detach FETCH_HEAD
+          git init -q mncs-store
+          git -C mncs-store fetch -q --depth 1 https://github.com/epi13/mncs-store.git aba18d72105329c7f81f977e30ee5b1e80735af8
+          git -C mncs-store checkout -q --detach FETCH_HEAD
+          git init -q mncs-stdlib
+          git -C mncs-stdlib fetch -q --depth 1 https://github.com/epi13/mncs-stdlib.git 7f1d3bae9ab676c45b73811cdb2e5827658c69ff
+          git -C mncs-stdlib checkout -q --detach FETCH_HEAD
           test -f "$GITHUB_WORKSPACE/mncs-store/python/mncs_store/__init__.py"
           test -d "$GITHUB_WORKSPACE/mncs-stdlib/library"
       - uses: actions/download-artifact@v4
@@ -147,3 +166,84 @@ jobs:
       - name: Run campaign lifecycle proofs
         working-directory: mncs-environment
         run: python scripts/campaign_proofs.py
+
+  native-entry:
+    name: Current native Environment and Atlas handoff
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-language
+          ref: f06513c35583ab74258b360ca4a903d9b487f14f
+          path: deps/language
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-atlas
+          ref: 2d2fbd1f88910aed622a8f1252257691628d395c
+          path: deps/atlas
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-platform
+          ref: 88eb5e0a4eff993bc3155d1f0c5c8b3521c85a91
+          path: deps/platform
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-doc
+          ref: 4258b9c18ea2e6ab67786754e9aecb9857ea816c
+          path: deps/doc
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-vm
+          ref: 0fd248adf89c1f1724cd372b4bab0ae21092affd
+          path: deps/vm
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-stdlib
+          ref: 90eaa0c5a94355ab7f3ecaf46c0f93c79d62e4b0
+          path: deps/stdlib
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: epi13/mncs-test
+          ref: 3fa0a10dd527fcb9419b9781f5d2304b95ed991c
+          path: deps/test
+          persist-credentials: false
+      - run: cargo build --locked --manifest-path deps/language/Cargo.toml -p mncs-cli
+      - name: Run all native suites and cold Atlas entry
+        run: |
+          set -euo pipefail
+          cli="$PWD/deps/language/target/debug/mncs"
+          root=$(mktemp -d)
+          mkdir -p "$root/lib/mncs/environment" "$root/lib/mncs/platform" "$root/store"
+          cp src/env/*.mncs native/mncs/environment/*.mncs "$root/lib/mncs/environment/"
+          cp deps/platform/src/platform/*.mncs "$root/lib/mncs/platform/"
+          libs=(--library "$root/lib" --library deps/stdlib/library --library deps/test/native)
+          for suite in tests/native/*.mncs; do
+            "$cli" test "$suite" "${libs[@]}" --library deps/vm/src --step-budget 20000000 --format json > "$root/result"
+            jq -e '.verdict=="PASS" and .summary.passed>0 and .summary.passed==.selection.available_test_count' "$root/result"
+          done
+          cp deps/atlas/site/journal-events/{HEAD,je-*.json} deps/atlas/.mncs/project.json "$root/store/"
+          libs+=(--library deps/doc/native --step-budget 80000000 --grant-fs "fs_root=$root/store")
+          "$cli" run-app deps/atlas/apps/atlas.json "${libs[@]}" -- migrate
+          run_env() {
+            "$cli" run-app apps/mncs-env-live.json --library deps/atlas/src "${libs[@]}" -- "$@"
+          }
+          run_env enter > "$root/packet"
+          grep -Fq je-17ba8957e1a2 "$root/packet"
+          run_env checkpoint
+          run_env resume > "$root/resumed"
+          cmp "$root/packet" "$root/resumed"
+          run_env knowledge > "$root/read"
+          cmp "$root/read" "$root/packet"
+          test ! -e "$root/store/atlas-journal.log"
+          truncate -s 1 "$root/store/atlas.commit"
+          if run_env knowledge; then exit 1; else test "$?" = 6; fi
