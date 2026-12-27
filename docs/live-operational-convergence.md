@@ -37,3 +37,25 @@ This document records the Gen-10 transition of `mncs-environment` from source-le
 - **14 legacy `~/.local/bin/mncs*` wrappers/binaries** (e.g., `mncs`, `mncs-commons*`, `mncs-fabric`, `mncs-forge*`, `mncs-harness*`, `mncs-lsp` 8.77 MB Rust, `mncs-rp`, `mncs-test-evidence`, `mncs-worker-discover`), alongside active native `mncs-gen10`.
 - **6 legacy `~/.local/share/mncs-*` state/venv directories**: `mncs-atlas`, `mncs-commons`, `mncs-control-mcp`, `mncs-environment`, `mncs-fabric`, `mncs-lab`.
 - **Remaining compiler/runtime blockers** (owned by the dedicated compiler agent): incremental streaming stdio / event polling (resident LSP/MCP daemons), TCP/Unix/TLS sockets (resident Fabric controller & Commons Agent Node), and compiled backend `HostCall`/effect lowering (`mncs-compiler/src/compiler/c11_backend_policy.mncs`).
+
+## Atlas archive binding
+
+The knowledge command now reads the Atlas handoff under the filesystem
+grant. It no longer writes the three demonstration records described in
+the historical measurements above. Use the Atlas archive instructions
+at [Atlas 2d2fbd1](https://github.com/epi13/mncs-atlas/blob/2d2fbd1/docs/NATIVE_ARCHIVE.md)
+and include the Atlas src and Doc native library roots when resolving
+the live Environment app. The resolver also needs the platform modules,
+Environment live_ops, stdlib and Test as described there.
+
+When atlas.commit is present, enter and resume check the Atlas packet
+before changing session state. They return the historical Markdown packet
+or the sealed JSON correction. Knowledge is read-only. Missing or invalid
+knowledge exits with code 6. Without a binding, enter and resume retain
+their session JSON output. Consumers expecting the old knowledge success
+flags must migrate explicitly. This binding assumes a trusted single-writer
+workspace containing the corresponding Atlas project and operator-supplied
+Test evidence. It does not deploy a service or change installed sessions.
+
+Rollback by using the previous CLI checkout with an independent workspace.
+Preserve the archive and original Test reports for recovery.
