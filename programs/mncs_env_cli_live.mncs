@@ -1,0 +1,158 @@
+mncs 0.19;
+
+// Daily-use native MNCS Environment `run-app` CLI entry point.
+//
+// Dispatches subcommands via `argv[0]` over real `--grant-fs` workspaces:
+// - "enter"      (101='e'): discover workspace + establish durable session
+// - "status"     (115='s'): read-only workspace/projection/doctor/session status
+// - "checkpoint" (99='c') : persist durable checkpoint step 1
+// - "resume"     (114='r'): cold-process recover session + advance checkpoint
+// - "knowledge"  (107='k'): Atlas + Commons dedup + RAVEL experience check
+module mncs.environment.cli_live.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.platform.fs_durable.v1 as fsd;
+use mncs.environment.live_ops.v1 as ops;
+use mncs.environment.knowledge_store.v1 as ks;
+
+fn out_enter_ok() -> (result: [byte; up_to 1024]) {
+    // {"cmd":"enter","admitted":true,"session_persisted":true,"sync_barriers":2}\n
+    return [
+        123, 34, 99, 109, 100, 34, 58, 34, 101, 110, 116, 101, 114, 34, 44,
+        34, 97, 100, 109, 105, 116, 116, 101, 100, 34, 58, 116, 114, 117, 101, 44,
+        34, 115, 101, 115, 115, 105, 111, 110, 95, 112, 101, 114, 115, 105, 115, 116, 101, 100, 34, 58, 116, 114, 117, 101, 44,
+        34, 115, 121, 110, 99, 95, 98, 97, 114, 114, 105, 101, 114, 115, 34, 58, 50, 125, 10
+    ];
+}
+
+fn out_status_healthy() -> (result: [byte; up_to 1024]) {
+    // {"cmd":"status","project_valid":true,"projection_fresh":true,"provider_bound":true}\n
+    return [
+        123, 34, 99, 109, 100, 34, 58, 34, 115, 116, 97, 116, 117, 115, 34, 44,
+        34, 112, 114, 111, 106, 101, 99, 116, 95, 118, 97, 108, 105, 100, 34, 58, 116, 114, 117, 101, 44,
+        34, 112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 95, 102, 114, 101, 115, 104, 34, 58, 116, 114, 117, 101, 44,
+        34, 112, 114, 111, 118, 105, 100, 101, 114, 95, 98, 111, 117, 110, 100, 34, 58, 116, 114, 117, 101, 125, 10
+    ];
+}
+
+fn out_status_needs_maint() -> (result: [byte; up_to 1024]) {
+    // {"cmd":"status","project_valid":true,"needs_maintenance":true}\n
+    return [
+        123, 34, 99, 109, 100, 34, 58, 34, 115, 116, 97, 116, 117, 115, 34, 44,
+        34, 112, 114, 111, 106, 101, 99, 116, 95, 118, 97, 108, 105, 100, 34, 58, 116, 114, 117, 101, 44,
+        34, 110, 101, 101, 100, 115, 95, 109, 97, 105, 110, 116, 101, 110, 97, 110, 99, 101, 34, 58, 116, 114, 117, 101, 125, 10
+    ];
+}
+
+fn out_checkpoint_ok() -> (result: [byte; up_to 1024]) {
+    // {"cmd":"checkpoint","persisted":true,"step":1,"sync_barriers":2}\n
+    return [
+        123, 34, 99, 109, 100, 34, 58, 34, 99, 104, 101, 99, 107, 112, 111, 105, 110, 116, 34, 44,
+        34, 112, 101, 114, 115, 105, 115, 116, 101, 100, 34, 58, 116, 114, 117, 101, 44,
+        34, 115, 116, 101, 112, 34, 58, 49, 44,
+        34, 115, 121, 110, 99, 95, 98, 97, 114, 114, 105, 101, 114, 115, 34, 58, 50, 125, 10
+    ];
+}
+
+fn out_resume_ok() -> (result: [byte; up_to 1024]) {
+    // {"cmd":"resume","recovered":true,"prev_step":1,"next_step":2,"sync_barriers":2}\n
+    return [
+        123, 34, 99, 109, 100, 34, 58, 34, 114, 101, 115, 117, 109, 101, 34, 44,
+        34, 114, 101, 99, 111, 118, 101, 114, 101, 100, 34, 58, 116, 114, 117, 101, 44,
+        34, 112, 114, 101, 118, 95, 115, 116, 101, 112, 34, 58, 49, 44,
+        34, 110, 101, 120, 116, 95, 115, 116, 101, 112, 34, 58, 50, 44,
+        34, 115, 121, 110, 99, 95, 98, 97, 114, 114, 105, 101, 114, 115, 34, 58, 50, 125, 10
+    ];
+}
+
+fn out_knowledge_ok() -> (result: [byte; up_to 1024]) {
+    // {"cmd":"knowledge","atlas_ok":true,"commons_dedup":true,"ravel_skip":true}\n
+    return [
+        123, 34, 99, 109, 100, 34, 58, 34, 107, 110, 111, 119, 108, 101, 100, 103, 101, 34, 44,
+        34, 97, 116, 108, 97, 115, 95, 111, 107, 34, 58, 116, 114, 117, 101, 44,
+        34, 99, 111, 109, 109, 111, 110, 115, 95, 100, 101, 100, 117, 112, 34, 58, 116, 114, 117, 101, 44,
+        34, 114, 97, 118, 101, 108, 95, 115, 107, 105, 112, 34, 58, 116, 114, 117, 101, 125, 10
+    ];
+}
+
+fn out_error() -> (result: [byte; up_to 1024]) {
+    // {"error":"operation_refused_or_invalid"}\n
+    return [
+        123, 34, 101, 114, 114, 111, 114, 34, 58, 34, 111, 112, 101, 114, 97, 116, 105, 111, 110,
+        95, 114, 101, 102, 117, 115, 101, 100, 95, 111, 114, 95, 105, 110, 118, 97, 108, 105, 100, 34, 125, 10
+    ];
+}
+
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if ctx.argv_count == 0 {
+        let obs: ops.LiveWorkspaceObservation = ops.discover_live_workspace();
+        if !obs.has_project_json {
+            return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
+        }
+        if obs.projection_fresh && obs.provider_bound {
+            return app.success(out_status_healthy());
+        }
+        return app.success(out_status_needs_maint());
+    }
+
+    let arg0: [byte; up_to 1024] = ctx.argv[0];
+    if arg0.len == 0 {
+        return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
+    }
+    let ch: u64 = arg0[0] as u64;
+
+    if ch == 101 {
+        // enter
+        let ent: ops.LiveEntryReceipt = ops.env_live_enter(true, true);
+        if ent.admitted && ent.session_persisted {
+            return app.success(out_enter_ok());
+        }
+        return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 3 };
+    }
+    if ch == 115 {
+        // status (read-only)
+        let obs: ops.LiveWorkspaceObservation = ops.discover_live_workspace();
+        if !obs.has_project_json {
+            return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
+        }
+        if obs.projection_fresh && obs.provider_bound {
+            return app.success(out_status_healthy());
+        }
+        return app.success(out_status_needs_maint());
+    }
+    if ch == 99 {
+        // checkpoint step 1
+        let chk: fsd.DurableOpReceipt = ops.env_live_checkpoint(1);
+        if chk.status == 0 && chk.verified_readback {
+            return app.success(out_checkpoint_ok());
+        }
+        return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 4 };
+    }
+    if ch == 114 {
+        // resume (cold-process recovery expecting step 1 -> step 2)
+        let cont: ops.LiveContinueReceipt = ops.env_live_continue(1, true);
+        if cont.recovered && cont.next_step == 2 {
+            return app.success(out_resume_ok());
+        }
+        return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 5 };
+    }
+    if ch == 107 {
+        // knowledge: Atlas + Commons dedup + RAVEL reuse
+        let _at: fsd.DurableOpReceipt = ks.atlas_record_continuity();
+        let at_rec: fsd.JournalRecoveryReceipt = ks.atlas_recover_continuity();
+        let cm_dedup: ks.CommonsPressureWriteReceipt = ks.commons_record_and_dedup_demo();
+        let _rv: fsd.DurableOpReceipt = ks.ravel_persist_negative_knowledge();
+        let rv_dec: ks.RavelReuseDecision = ks.ravel_consult_experience();
+        if at_rec.status == 0 && cm_dedup.status == 1 && rv_dec.should_skip_failed_strategy {
+            return app.success(out_knowledge_ok());
+        }
+        return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 6 };
+    }
+
+    return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
+}

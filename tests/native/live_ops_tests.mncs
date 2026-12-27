@@ -1,0 +1,29 @@
+mncs 0.19;
+
+module mncs.environment.tests.live_ops;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.environment.live_ops.v1 as ops;
+
+test session_checkpoint_and_authorization_invariants() -> (result: TestResult) {
+    // 1. Valid vs invalid session record bytes
+    let good_sess: [byte; up_to 64] = ops.active_session_payload();
+    let bad_sess: [byte; up_to 64] = [66, 65, 68];
+    let sess_ok: bool = ops.is_valid_session_bytes(good_sess) && !ops.is_valid_session_bytes(bad_sess);
+
+    // 2. Checkpoint parsing (steps 0..9 valid; corrupt/truncated -> 999)
+    let c1: [byte; up_to 64] = ops.checkpoint_payload(1);
+    let c7: [byte; up_to 64] = ops.checkpoint_payload(7);
+    let c_bad: [byte; up_to 64] = [69, 67, 48, 49];
+    let chk_ok: bool = ops.parse_checkpoint_step(c1) == 1
+        && ops.parse_checkpoint_step(c7) == 7
+        && ops.parse_checkpoint_step(c_bad) == 999;
+
+    // 3. Rights & Provenance preflight: read-only always allowed; mutation requires write_authorized
+    let ro_ok: bool = ops.evaluate_entry_authorization(false, false);
+    let mut_ok: bool = ops.evaluate_entry_authorization(true, true);
+    let mut_denied: bool = !ops.evaluate_entry_authorization(true, false);
+
+    return from_assertion(equals_bool(true, sess_ok && chk_ok && ro_ok && mut_ok && mut_denied, 50001));
+}

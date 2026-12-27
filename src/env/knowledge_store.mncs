@@ -1,0 +1,160 @@
+mncs 0.19;
+
+// Integrated durable knowledge persistence for Atlas journals, Commons
+// pressure records (with duplicate-pressure prevention), and RAVEL validated
+// experience / negative-knowledge reuse across OS process boundaries.
+//
+// Consumes `mncs.platform.fs_durable.v1` (`--grant-fs`). Preserves existing
+// institutional stores by operating strictly within explicit granted scopes.
+module mncs.environment.knowledge_store.v1;
+
+use mncs.platform.fs_durable.v1 as fsd;
+
+record CommonsPressureWriteReceipt {
+    status: u64, // 0=appended, 1=duplicate_prevented, 2=error
+    total_pressures: u64,
+    sync_barriers: u64
+}
+
+record RavelReuseDecision {
+    experience_found: bool,
+    should_skip_failed_strategy: bool,
+    recovered_records: u64,
+    generation: u64
+}
+
+fn name_atlas_journal() -> (result: [byte; up_to 64]) {
+    // "atlas-journal.log"
+    return [97, 116, 108, 97, 115, 45, 106, 111, 117, 114, 110, 97, 108, 46, 108, 111, 103];
+}
+
+fn name_commons_pressures() -> (result: [byte; up_to 64]) {
+    // "commons-pressures.log"
+    return [99, 111, 109, 109, 111, 110, 115, 45, 112, 114, 101, 115, 115, 117, 114, 101, 115, 46, 108, 111, 103];
+}
+
+fn name_ravel_experience() -> (result: [byte; up_to 64]) {
+    // "ravel-experience.log"
+    return [114, 97, 118, 101, 108, 45, 101, 120, 112, 101, 114, 105, 101, 110, 99, 101, 46, 108, 111, 103];
+}
+
+// 16-byte framed Atlas journal entry: "AT01:ENV:ENTRY01"
+fn atlas_record_env_entry() -> (result: [byte; up_to 64]) {
+    return [65, 84, 48, 49, 58, 69, 78, 86, 58, 69, 78, 84, 82, 89, 48, 49];
+}
+
+// 16-byte framed Commons pressure record: "CM01:PRES:NET001"
+fn commons_record_net_pressure() -> (result: [byte; up_to 64]) {
+    return [67, 77, 48, 49, 58, 80, 82, 69, 83, 58, 78, 69, 84, 48, 48, 49];
+}
+
+// 16-byte framed RAVEL validated negative-knowledge record: "RV01:SKIP:FAIL01"
+fn ravel_record_negative_knowledge() -> (result: [byte; up_to 64]) {
+    return [82, 86, 48, 49, 58, 83, 75, 73, 80, 58, 70, 65, 73, 76, 48, 49];
+}
+
+// --- Atlas Journal ---
+
+fn atlas_record_continuity() -> (result: fsd.DurableOpReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    return fsd.fs_durable_append_journal(name_atlas_journal(), atlas_record_env_entry());
+}
+
+fn atlas_recover_continuity() -> (result: fsd.JournalRecoveryReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    // Magic "AT" (65, 84), 16-byte records
+    return fsd.fs_recover_journal(name_atlas_journal(), 65, 84, 16);
+}
+
+// --- Commons Pressure Store (with duplicate pressure prevention) ---
+
+fn commons_submit_pressure_dedup(record_bytes: [byte; up_to 64]) -> (result: CommonsPressureWriteReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let existing: [byte; up_to 64] = fsd.fs_read_regular_64(name_commons_pressures());
+    if existing.len >= 16 && fsd.bytes_eq_64(existing, record_bytes) {
+        return CommonsPressureWriteReceipt {
+            status: 1,
+            total_pressures: existing.len / 16,
+            sync_barriers: 0
+        };
+    }
+    let rec: fsd.DurableOpReceipt = fsd.fs_durable_append_journal(name_commons_pressures(), record_bytes);
+    if rec.status != 0 {
+        return CommonsPressureWriteReceipt { status: 2, total_pressures: 0, sync_barriers: 0 };
+    }
+    let after_idx: u64 = fsd.fs_find_entry(name_commons_pressures());
+    let after_sz: u64 = select(after_idx < 1024, fs_entry_size_at(after_idx), 0);
+    return CommonsPressureWriteReceipt {
+        status: 0,
+        total_pressures: after_sz / 16,
+        sync_barriers: rec.sync_barriers
+    };
+}
+
+fn commons_record_and_dedup_demo() -> (result: CommonsPressureWriteReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    // First call appends; second call detects duplicate and returns status=1!
+    let _first: CommonsPressureWriteReceipt = commons_submit_pressure_dedup(commons_record_net_pressure());
+    return commons_submit_pressure_dedup(commons_record_net_pressure());
+}
+
+fn commons_recover_pressures() -> (result: fsd.JournalRecoveryReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    // Magic "CM" (67, 77), 16-byte records
+    return fsd.fs_recover_journal(name_commons_pressures(), 67, 77, 16);
+}
+
+// --- RAVEL Validated Experience & Negative-Knowledge Reuse ---
+
+fn ravel_persist_negative_knowledge() -> (result: fsd.DurableOpReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    return fsd.fs_durable_append_journal(name_ravel_experience(), ravel_record_negative_knowledge());
+}
+
+fn ravel_consult_experience() -> (result: RavelReuseDecision)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    // Cold-process consultation: checks if validated negative knowledge exists
+    // on disk so the agent skips repeating an earlier unsuccessful strategy!
+    let rec: fsd.JournalRecoveryReceipt = fsd.fs_recover_journal(name_ravel_experience(), 82, 86, 16);
+    if rec.status != 0 || rec.valid_records == 0 {
+        return RavelReuseDecision {
+            experience_found: false,
+            should_skip_failed_strategy: false,
+            recovered_records: 0,
+            generation: rec.generation
+        };
+    }
+    let raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_ravel_experience());
+    let matches: bool = fsd.bytes_eq_64(raw, ravel_record_negative_knowledge());
+    return RavelReuseDecision {
+        experience_found: true,
+        should_skip_failed_strategy: matches,
+        recovered_records: rec.valid_records,
+        generation: rec.generation
+    };
+}

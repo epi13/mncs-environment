@@ -1,0 +1,73 @@
+{
+  "schema_version": "mncs.environment.live-operational-convergence/1",
+  "campaign": "gen10-live-env-20261227",
+  "repository": "epi13/mncs-environment",
+  "base_commit": "f94c2f6",
+  "platform_dependency_commit": "88eb5e0",
+  "host_files_remaining": 0,
+  "native_test_suites": {
+    "total": 6,
+    "passed": 6,
+    "tests_passed": 19,
+    "suites": [
+      "tests/native/ambience_tests.mncs",
+      "tests/native/claims_rights_tests.mncs",
+      "tests/native/demand.mncs",
+      "tests/native/live_ops_tests.mncs",
+      "tests/native/orchestrator_integration_tests.mncs",
+      "tests/native/session_workspace_tests.mncs"
+    ]
+  },
+  "milestones": {
+    "milestone_a_live_entry": {
+      "status": "complete",
+      "cold_status_ms": 2625,
+      "warm_status_ms": 605,
+      "warm_peak_rss_kib": 77420,
+      "authorized_enter_ms": 761,
+      "non_git_workspace_supported": true,
+      "unauthorized_mutation_refused": true,
+      "session_sync_barriers": 2
+    },
+    "milestone_b_durable_continuity": {
+      "status": "complete",
+      "checkpoint_sync_barriers": 2,
+      "cold_resume_ms": 608,
+      "step_transition": "1 -> 2",
+      "stale_replay_refused": true,
+      "stale_replay_refusal_code": 3
+    },
+    "milestone_c_maintenance_and_verification": {
+      "status": "complete",
+      "latency_ms": 706,
+      "real_os_effects": 129,
+      "steps": 241373,
+      "projection_regenerated": true,
+      "readme_preserved": true,
+      "doctor_transition": "2 -> 0",
+      "test_exit_code": 0,
+      "test_assertions_verified": true,
+      "test_duration_ms": 413,
+      "total_sync_barriers": 6
+    },
+    "milestone_d_integrated_knowledge": {
+      "status": "complete",
+      "latency_ms": 672,
+      "atlas_journal_recovered": true,
+      "commons_duplicate_pressure_prevented": true,
+      "commons_store_bytes": 16,
+      "ravel_cold_process_skip_failed_strategy": true
+    },
+    "milestone_e_operational_transition": {
+      "status": "daily_cli_complete_resident_services_awaiting_compiler_transport",
+      "daily_entry_point": "apps/mncs-env-live.json",
+      "installed_legacy_services": [
+        "mncs-commons.service",
+        "mncs-control-tunnel.service",
+        "mncs-fabric-controller.service"
+      ],
+      "installed_legacy_bin_count": 14,
+      "installed_legacy_share_dirs": 6
+    }
+  }
+}

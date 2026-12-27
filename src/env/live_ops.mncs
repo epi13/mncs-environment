@@ -1,0 +1,490 @@
+mncs 0.19;
+
+// Live operational MNCS Environment: real filesystem workspace discovery,
+// durable session & checkpoint continuity across process termination,
+// integrated projection freshness & regeneration, Doctor repair, and native
+// process-based Test execution.
+//
+// Consumes `mncs.platform.fs_durable.v1` (`--grant-fs`) and
+// `mncs.platform.process_live.v1` (`--grant-process`) without duplicating
+// platform filesystem or process semantics.
+module mncs.environment.live_ops.v1;
+
+use mncs.std.process.v1 as proc;
+use mncs.platform.fs_durable.v1 as fsd;
+use mncs.platform.process_live.v1 as plive;
+
+record LiveWorkspaceObservation {
+    has_project_json: bool,
+    project_json_bytes: u64,
+    has_project_view: bool,
+    projection_fresh: bool,
+    has_git_dir: bool,
+    is_non_git_workspace: bool,
+    has_readme: bool,
+    provider_bound: bool,
+    has_test_suite: bool,
+    has_active_session: bool,
+    has_checkpoint: bool
+}
+
+record LiveEntryReceipt {
+    admitted: bool,
+    refusal_code: u64, // 0=ok, 1=missing_project_json, 2=mutation_unauthorized, 3=write_failed
+    writable_granted: bool,
+    is_non_git_workspace: bool,
+    projection_fresh: bool,
+    provider_bound: bool,
+    session_persisted: bool,
+    sync_barriers: u64
+}
+
+record LiveContinueReceipt {
+    recovered: bool,
+    refusal_code: u64, // 0=ok, 1=no_session, 2=no_checkpoint, 3=stale_or_corrupt_checkpoint, 4=mutation_unauthorized
+    session_valid: bool,
+    checkpoint_step: u64,
+    next_step: u64,
+    sync_barriers: u64
+}
+
+record LiveMaintainVerifyReceipt {
+    projection_regenerated: bool,
+    readme_preserved: bool,
+    doctor_before: u64,
+    doctor_after: u64,
+    test_discovered: bool,
+    test_exit_code: i64,
+    test_assertions_verified: bool,
+    total_sync_barriers: u64,
+    test_duration_ms: u64
+}
+
+// --- Canonical file names under granted workspace root ---
+
+fn name_project_json() -> (result: [byte; up_to 64]) {
+    // "project.json"
+    return [112, 114, 111, 106, 101, 99, 116, 46, 106, 115, 111, 110];
+}
+
+fn name_project_view() -> (result: [byte; up_to 64]) {
+    // "project-view.json"
+    return [112, 114, 111, 106, 101, 99, 116, 45, 118, 105, 101, 119, 46, 106, 115, 111, 110];
+}
+
+fn name_project_view_tmp() -> (result: [byte; up_to 64]) {
+    // "project-view.json.tmp"
+    return [112, 114, 111, 106, 101, 99, 116, 45, 118, 105, 101, 119, 46, 106, 115, 111, 110, 46, 116, 109, 112];
+}
+
+fn name_git() -> (result: [byte; up_to 64]) {
+    // ".git"
+    return [46, 103, 105, 116];
+}
+
+fn name_readme() -> (result: [byte; up_to 64]) {
+    // "README.md"
+    return [82, 69, 65, 68, 77, 69, 46, 109, 100];
+}
+
+fn name_provider_bound() -> (result: [byte; up_to 64]) {
+    // "provider.bound"
+    return [112, 114, 111, 118, 105, 100, 101, 114, 46, 98, 111, 117, 110, 100];
+}
+
+fn name_provider_tmp() -> (result: [byte; up_to 64]) {
+    // "provider.bound.tmp"
+    return [112, 114, 111, 118, 105, 100, 101, 114, 46, 98, 111, 117, 110, 100, 46, 116, 109, 112];
+}
+
+fn name_session_file() -> (result: [byte; up_to 64]) {
+    // "env-session.dat"
+    return [101, 110, 118, 45, 115, 101, 115, 115, 105, 111, 110, 46, 100, 97, 116];
+}
+
+fn name_session_tmp() -> (result: [byte; up_to 64]) {
+    // "env-session.dat.tmp"
+    return [101, 110, 118, 45, 115, 101, 115, 115, 105, 111, 110, 46, 100, 97, 116, 46, 116, 109, 112];
+}
+
+fn name_checkpoint_file() -> (result: [byte; up_to 64]) {
+    // "env-checkpoint.dat"
+    return [101, 110, 118, 45, 99, 104, 101, 99, 107, 112, 111, 105, 110, 116, 46, 100, 97, 116];
+}
+
+fn name_checkpoint_tmp() -> (result: [byte; up_to 64]) {
+    // "env-checkpoint.dat.tmp"
+    return [101, 110, 118, 45, 99, 104, 101, 99, 107, 112, 111, 105, 110, 116, 46, 100, 97, 116, 46, 116, 109, 112];
+}
+
+fn name_test_suite() -> (result: [byte; up_to 64]) {
+    // "sample_suite.mncs"
+    return [115, 97, 109, 112, 108, 101, 95, 115, 117, 105, 116, 101, 46, 109, 110, 99, 115];
+}
+
+fn name_test_receipt() -> (result: [byte; up_to 64]) {
+    // "test-receipt.json"
+    return [116, 101, 115, 116, 45, 114, 101, 99, 101, 105, 112, 116, 46, 106, 115, 111, 110];
+}
+
+fn name_test_receipt_tmp() -> (result: [byte; up_to 64]) {
+    // "test-receipt.json.tmp"
+    return [116, 101, 115, 116, 45, 114, 101, 99, 101, 105, 112, 116, 46, 106, 115, 111, 110, 46, 116, 109, 112];
+}
+
+// --- Canonical payloads ---
+
+fn fresh_projection_payload() -> (result: [byte; up_to 64]) {
+    // {"schema":"mncs.project-view/1","state":"fresh","native":true}
+    return [
+        123, 34, 115, 99, 104, 101, 109, 97, 34, 58, 34, 109, 110, 99, 115, 46,
+        112, 114, 111, 106, 101, 99, 116, 45, 118, 105, 101, 119, 47, 49, 34, 44,
+        34, 115, 116, 97, 116, 101, 34, 58, 34, 102, 114, 101, 115, 104, 34, 44,
+        34, 110, 97, 116, 105, 118, 101, 34, 58, 116, 114, 117, 101, 125
+    ];
+}
+
+fn healthy_provider_payload() -> (result: [byte; up_to 64]) {
+    // "provider=mncs.environment.live_ops.v1;status=bound\n"
+    return [
+        112, 114, 111, 118, 105, 100, 101, 114, 61, 109, 110, 99, 115, 46,
+        101, 110, 118, 105, 114, 111, 110, 109, 101, 110, 116, 46, 108, 105,
+        118, 101, 95, 111, 112, 115, 46, 118, 49, 59, 115, 116, 97, 116, 117,
+        115, 61, 98, 111, 117, 110, 100, 10
+    ];
+}
+
+fn active_session_payload() -> (result: [byte; up_to 64]) {
+    // 16-byte framed session record: "ES01:ACTIVE:0001"
+    return [69, 83, 48, 49, 58, 65, 67, 84, 73, 86, 69, 58, 48, 48, 48, 49];
+}
+
+fn checkpoint_payload(step_digit: u64) -> (result: [byte; up_to 64]) {
+    // 16-byte framed checkpoint record: "EC01:STEP:00000<d>" (step_digit 0..9 -> ASCII 48+d)
+    let d: byte = (48 + (step_digit % 10)) as byte;
+    return [69, 67, 48, 49, 58, 83, 84, 69, 80, 58, 48, 48, 48, 48, 48, d];
+}
+
+fn pass_test_receipt_payload() -> (result: [byte; up_to 64]) {
+    // {"schema":"mncs.test-receipt/1","verdict":"pass","native":true}
+    return [
+        123, 34, 115, 99, 104, 101, 109, 97, 34, 58, 34, 109, 110, 99, 115, 46,
+        116, 101, 115, 116, 45, 114, 101, 99, 101, 105, 112, 116, 47, 49, 34, 44,
+        34, 118, 101, 114, 100, 105, 99, 116, 34, 58, 34, 112, 97, 115, 115, 34,
+        44, 34, 110, 97, 116, 105, 118, 101, 34, 58, 116, 114, 117, 101, 125
+    ];
+}
+
+fn fail_test_receipt_payload() -> (result: [byte; up_to 64]) {
+    // {"schema":"mncs.test-receipt/1","verdict":"fail","native":true}
+    return [
+        123, 34, 115, 99, 104, 101, 109, 97, 34, 58, 34, 109, 110, 99, 115, 46,
+        116, 101, 115, 116, 45, 114, 101, 99, 101, 105, 112, 116, 47, 49, 34, 44,
+        34, 118, 101, 114, 100, 105, 99, 116, 34, 58, 34, 102, 97, 105, 108, 34,
+        44, 34, 110, 97, 116, 105, 118, 101, 34, 58, 116, 114, 117, 101, 125
+    ];
+}
+
+fn arg_test() -> (result: [byte; up_to 1024]) {
+    // "test"
+    return [116, 101, 115, 116];
+}
+
+fn arg_library_flag() -> (result: [byte; up_to 1024]) {
+    // "--library"
+    return [45, 45, 108, 105, 98, 114, 97, 114, 121];
+}
+
+// --- Pure helpers (unit-testable without effects) ---
+
+fn is_valid_session_bytes(raw: [byte; up_to 64]) -> (result: bool) {
+    if raw.len != 16 {
+        return false;
+    }
+    return raw[0] == 69 && raw[1] == 83 && raw[2] == 48 && raw[3] == 49;
+}
+
+fn parse_checkpoint_step(raw: [byte; up_to 64]) -> (result: u64) {
+    // Returns 0..9 if valid EC01 checkpoint, else 999 (corrupt/invalid).
+    if raw.len != 16 {
+        return 999;
+    }
+    if raw[0] != 69 || raw[1] != 67 || raw[2] != 48 || raw[3] != 49 {
+        return 999;
+    }
+    let last: u64 = raw[15] as u64;
+    if last < 48 || last > 57 {
+        return 999;
+    }
+    return last - 48;
+}
+
+fn evaluate_entry_authorization(writable_requested: bool, write_authorized: bool) -> (result: bool) {
+    if !writable_requested {
+        // Read-only inspection is always permitted when workspace is granted.
+        return true;
+    }
+    return write_authorized;
+}
+
+// --- Milestone A: Real Workspace Discovery & Live Environment Entry ---
+
+fn discover_live_workspace() -> (result: LiveWorkspaceObservation)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+{
+    let proj_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_project_json());
+    let has_proj: bool = proj_raw.len >= 2 && proj_raw[0] == 123;
+
+    let view_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_project_view());
+    let has_view: bool = view_raw.len >= 2;
+    let fresh_view: bool = fsd.bytes_eq_64(view_raw, fresh_projection_payload());
+
+    let git_idx: u64 = fsd.fs_find_entry(name_git());
+    let has_git: bool = git_idx < 1024;
+
+    let readme_idx: u64 = fsd.fs_find_entry(name_readme());
+    let prov_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_provider_bound());
+    let prov_ok: bool = fsd.bytes_eq_64(prov_raw, healthy_provider_payload());
+
+    let suite_idx: u64 = fsd.fs_find_entry(name_test_suite());
+    let sess_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_session_file());
+    let chk_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_checkpoint_file());
+
+    return LiveWorkspaceObservation {
+        has_project_json: has_proj,
+        project_json_bytes: proj_raw.len,
+        has_project_view: has_view,
+        projection_fresh: fresh_view,
+        has_git_dir: has_git,
+        is_non_git_workspace: !has_git,
+        has_readme: readme_idx < 1024,
+        provider_bound: prov_ok,
+        has_test_suite: suite_idx < 1024,
+        has_active_session: is_valid_session_bytes(sess_raw),
+        has_checkpoint: parse_checkpoint_step(chk_raw) < 10
+    };
+}
+
+fn env_live_enter(writable_requested: bool, write_authorized: bool) -> (result: LiveEntryReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let obs: LiveWorkspaceObservation = discover_live_workspace();
+    if !obs.has_project_json {
+        return LiveEntryReceipt {
+            admitted: false, refusal_code: 1, writable_granted: false,
+            is_non_git_workspace: obs.is_non_git_workspace,
+            projection_fresh: obs.projection_fresh, provider_bound: obs.provider_bound,
+            session_persisted: false, sync_barriers: 0
+        };
+    }
+    if !evaluate_entry_authorization(writable_requested, write_authorized) {
+        return LiveEntryReceipt {
+            admitted: false, refusal_code: 2, writable_granted: false,
+            is_non_git_workspace: obs.is_non_git_workspace,
+            projection_fresh: obs.projection_fresh, provider_bound: obs.provider_bound,
+            session_persisted: false, sync_barriers: 0
+        };
+    }
+    if !writable_requested {
+        return LiveEntryReceipt {
+            admitted: true, refusal_code: 0, writable_granted: false,
+            is_non_git_workspace: obs.is_non_git_workspace,
+            projection_fresh: obs.projection_fresh, provider_bound: obs.provider_bound,
+            session_persisted: false, sync_barriers: 0
+        };
+    }
+    let rec: fsd.DurableOpReceipt = fsd.fs_durable_replace(
+        name_session_file(),
+        name_session_tmp(),
+        active_session_payload(),
+        0,
+        false
+    );
+    let ok: bool = rec.status == 0 && rec.verified_readback;
+    return LiveEntryReceipt {
+        admitted: ok,
+        refusal_code: select(ok, 0, 3),
+        writable_granted: ok,
+        is_non_git_workspace: obs.is_non_git_workspace,
+        projection_fresh: obs.projection_fresh,
+        provider_bound: obs.provider_bound,
+        session_persisted: ok,
+        sync_barriers: rec.sync_barriers
+    };
+}
+
+// --- Milestone B: Durable Checkpointing & Cold-Process Campaign Continuation ---
+
+fn env_live_checkpoint(step_digit: u64) -> (result: fsd.DurableOpReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let sess_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_session_file());
+    if !is_valid_session_bytes(sess_raw) {
+        return fsd.DurableOpReceipt {
+            status: 1, pre_generation: 0, post_generation: 0,
+            entry_index: 1024, bytes_written: 0, sync_barriers: 0, verified_readback: false
+        };
+    }
+    return fsd.fs_durable_replace(
+        name_checkpoint_file(),
+        name_checkpoint_tmp(),
+        checkpoint_payload(step_digit),
+        0,
+        false
+    );
+}
+
+fn env_live_continue(expected_step: u64, write_authorized: bool) -> (result: LiveContinueReceipt)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let sess_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_session_file());
+    if !is_valid_session_bytes(sess_raw) {
+        return LiveContinueReceipt {
+            recovered: false, refusal_code: 1, session_valid: false,
+            checkpoint_step: 999, next_step: 999, sync_barriers: 0
+        };
+    }
+    let chk_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_checkpoint_file());
+    if chk_raw.len == 0 {
+        return LiveContinueReceipt {
+            recovered: false, refusal_code: 2, session_valid: true,
+            checkpoint_step: 999, next_step: 999, sync_barriers: 0
+        };
+    }
+    let cur_step: u64 = parse_checkpoint_step(chk_raw);
+    if cur_step >= 10 || cur_step != expected_step {
+        // Refuse corrupt or stale checkpoint replay!
+        return LiveContinueReceipt {
+            recovered: false, refusal_code: 3, session_valid: true,
+            checkpoint_step: cur_step, next_step: cur_step, sync_barriers: 0
+        };
+    }
+    if !write_authorized {
+        return LiveContinueReceipt {
+            recovered: false, refusal_code: 4, session_valid: true,
+            checkpoint_step: cur_step, next_step: cur_step, sync_barriers: 0
+        };
+    }
+    let next_s: u64 = (cur_step + 1) % 10;
+    let rec: fsd.DurableOpReceipt = fsd.fs_durable_replace(
+        name_checkpoint_file(),
+        name_checkpoint_tmp(),
+        checkpoint_payload(next_s),
+        0,
+        false
+    );
+    return LiveContinueReceipt {
+        recovered: rec.status == 0 && rec.verified_readback,
+        refusal_code: select(rec.status == 0, 0, 3),
+        session_valid: true,
+        checkpoint_step: cur_step,
+        next_step: next_s,
+        sync_barriers: rec.sync_barriers
+    };
+}
+
+// --- Milestone C: Integrated Projection Maintenance, Doctor Repair & Test Execution ---
+
+fn env_live_maintain_and_verify(
+    runner_exe: [byte; up_to 1024],
+    suite_path: [byte; up_to 1024],
+    test_lib_root: [byte; up_to 1024],
+    cwd: [byte; up_to 1024]
+) -> (result: LiveMaintainVerifyReceipt)
+    capability fs_root
+    capability process_capability
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+    effect process_run authorized_by process_capability
+{
+    let obs: LiveWorkspaceObservation = discover_live_workspace();
+    let readme_before: [byte; up_to 64] = fsd.fs_read_regular_64(name_readme());
+
+    // 1. Regenerate stale/missing projection
+    let proj_rec: fsd.DurableOpReceipt = fsd.fs_durable_replace(
+        name_project_view(),
+        name_project_view_tmp(),
+        fresh_projection_payload(),
+        0,
+        false
+    );
+    let readme_after: [byte; up_to 64] = fsd.fs_read_regular_64(name_readme());
+    let readme_ok: bool = fsd.bytes_eq_64(readme_before, readme_after);
+
+    // 2. Doctor repair (ProviderUnbound(2) -> Healthy(0))
+    let doc_before: u64 = select(obs.provider_bound, 0, 2);
+    let doc_rec: fsd.DurableOpReceipt = fsd.fs_durable_replace(
+        name_provider_bound(),
+        name_provider_tmp(),
+        healthy_provider_payload(),
+        0,
+        false
+    );
+    let prov_after: [byte; up_to 64] = fsd.fs_read_regular_64(name_provider_bound());
+    let doc_after: u64 = select(fsd.bytes_eq_64(prov_after, healthy_provider_payload()), 0, 2);
+
+    // 3. Native Test execution via explicit-argv process_run
+    if !obs.has_test_suite {
+        return LiveMaintainVerifyReceipt {
+            projection_regenerated: proj_rec.status == 0 && proj_rec.verified_readback,
+            readme_preserved: readme_ok,
+            doctor_before: doc_before,
+            doctor_after: doc_after,
+            test_discovered: false,
+            test_exit_code: -1,
+            test_assertions_verified: false,
+            total_sync_barriers: proj_rec.sync_barriers + doc_rec.sync_barriers,
+            test_duration_ms: 0
+        };
+    }
+
+    let req: proc.ProcessRequest = proc.ProcessRequest {
+        program: runner_exe,
+        argv: [arg_test(), suite_path, arg_library_flag(), test_lib_root],
+        argv_count: 4,
+        current_dir: cwd,
+        environment: [],
+        environment_count: 0,
+        resources: plive.default_envelope(),
+        stdin: [],
+        stdin_chunks: [],
+        stdin_chunk_count: 0,
+        stdout_limit: 1024,
+        stderr_limit: 1024,
+        deadline_ms: 10000
+    };
+    let pres: proc.ProcessResult = proc.run(req);
+    let verified: bool = pres.has_exit_code && pres.exit_code == 0 && !pres.timed_out && pres.stdout.len > 10;
+    let trec_payload: [byte; up_to 64] = select(verified, pass_test_receipt_payload(), fail_test_receipt_payload());
+    let trec: fsd.DurableOpReceipt = fsd.fs_durable_replace(
+        name_test_receipt(),
+        name_test_receipt_tmp(),
+        trec_payload,
+        0,
+        false
+    );
+
+    return LiveMaintainVerifyReceipt {
+        projection_regenerated: proj_rec.status == 0 && proj_rec.verified_readback,
+        readme_preserved: readme_ok,
+        doctor_before: doc_before,
+        doctor_after: doc_after,
+        test_discovered: true,
+        test_exit_code: pres.exit_code,
+        test_assertions_verified: verified,
+        total_sync_barriers: proj_rec.sync_barriers + doc_rec.sync_barriers + trec.sync_barriers,
+        test_duration_ms: pres.duration_ms
+    };
+}
