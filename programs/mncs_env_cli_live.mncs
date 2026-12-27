@@ -13,6 +13,7 @@ module mncs.environment.cli_live.v1;
 use mncs.std.application.v1 as app;
 use mncs.platform.fs_durable.v1 as fsd;
 use mncs.environment.live_ops.v1 as ops;
+use mncs.environment.github_lifecycle.v1 as gh_life;
 use mncs.atlas.archive.v1 as atlas;
 
 fn out_enter_ok() -> (result: [byte; up_to 1024]) {
@@ -65,6 +66,16 @@ fn out_resume_ok() -> (result: [byte; up_to 1024]) {
     ];
 }
 
+fn out_github_unknown() -> (result: [byte; up_to 1024]) {
+    // {"cmd":"github-status","sync_state":"unknown","completion_admissible":false,"next_action":"inspect_unknown_state"}\n
+    return [
+        123, 34, 99, 109, 100, 34, 58, 34, 103, 105, 116, 104, 117, 98, 45, 115, 116, 97, 116, 117, 115, 34, 44,
+        34, 115, 121, 110, 99, 95, 115, 116, 97, 116, 101, 34, 58, 34, 117, 110, 107, 110, 111, 119, 110, 34, 44,
+        34, 99, 111, 109, 112, 108, 101, 116, 105, 111, 110, 95, 97, 100, 109, 105, 115, 115, 105, 98, 108, 101, 34, 58, 102, 97, 108, 115, 101, 44,
+        34, 110, 101, 120, 116, 95, 97, 99, 116, 105, 111, 110, 34, 58, 34, 105, 110, 115, 112, 101, 99, 116, 95, 117, 110, 107, 110, 111, 119, 110, 95, 115, 116, 97, 116, 101, 34, 125, 10
+    ];
+}
+
 fn out_error() -> (result: [byte; up_to 1024]) {
     // {"error":"operation_refused_or_invalid"}\n
     return [
@@ -107,6 +118,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     let is_checkpoint: bool = exact_command(arg0, [99, 104, 101, 99, 107, 112, 111, 105, 110, 116]);
     let is_resume: bool = exact_command(arg0, [114, 101, 115, 117, 109, 101]);
     let is_knowledge: bool = exact_command(arg0, [107, 110, 111, 119, 108, 101, 100, 103, 101]);
+    let is_github: bool = exact_command(arg0, [103, 105, 116, 104, 117, 98, 45, 115, 116, 97, 116, 117, 115]);
     // Verify the binding before advancing any session state.
     let binding: [byte; up_to 64] = [97, 116, 108, 97, 115, 46, 99, 111, 109, 109, 105, 116];
     if (is_enter || is_resume) && fsd.fs_find_entry(binding) < 1024 {
@@ -163,6 +175,38 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         let packet: [byte; up_to 1024] = atlas.handoff();
         if packet.len > 0 { return app.success(packet); }
         return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 6 };
+    }
+    if is_github {
+        // Without live remote probe observations, fail-closed: unknown state never becomes success.
+        let obs: ops.LiveWorkspaceObservation = ops.discover_live_workspace();
+        let gh_obs: gh_life.GitHubLifecycleObservation = gh_life.GitHubLifecycleObservation {
+            canonical_repo_bound: obs.has_git_dir,
+            is_linked_worktree: false,
+            default_branch_resolved: false,
+            upstream_configured: false,
+            worktree_clean: false,
+            sync_state: 0,
+            behind_is_badge_only: false,
+            gh_authenticated: false,
+            git_push_capable: false,
+            pr_ops_available: false,
+            workflow_ops_available: false,
+            local_commit_present: false,
+            local_commit_pushed: false,
+            integrated_on_default_branch: false,
+            post_merge_checkout_synced: false,
+            worktree_retired: false,
+            ci_run_observed: false,
+            ci_bound_to_head_sha: false,
+            ci_verdict: 0,
+            badge_green: false,
+            badge_bound_to_head_sha: false
+        };
+        let assess: gh_life.GitHubLifecycleAssessment = gh_life.assess_github_lifecycle(gh_obs);
+        if !assess.completion_admissible {
+            return app.success(out_github_unknown());
+        }
+        return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
     }
 
     return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };

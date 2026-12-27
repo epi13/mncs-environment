@@ -1,0 +1,307 @@
+mncs 0.19;
+
+// Canonical MNCS-native GitHub development and integration lifecycle model.
+//
+// Makes GitHub repository identity, checkout synchronization, badge-commit
+// drift, authentication capability, publication, integration, and revision-
+// bound verification state explicitly machine-understandable at Environment
+// entry.
+//
+// Hard invariants enforced fail-closed:
+// - Unknown state NEVER silently becomes successful or complete state.
+// - A local commit is NOT proof of publication.
+// - A push is NOT proof of integration.
+// - A merge is NOT proof of passing verification.
+// - A green badge is NOT proof of the current revision's execution.
+// - Completion is admissible ONLY with revision-bound PASS verification on
+//   the integrated default branch and a clean, synchronized checkout.
+module mncs.environment.github_lifecycle.v1;
+
+// Sync state codes:
+// 0 = unknown
+// 1 = synced
+// 2 = ahead
+// 3 = behind
+// 4 = diverged
+// 5 = unpublished
+
+// CI verification verdict codes:
+// 0 = unknown / unobserved
+// 1 = PASS
+// 2 = FAIL
+// 3 = PENDING
+// 4 = STALE_REVISION (passing run exists, but not bound to current HEAD SHA)
+
+// Concrete next-action codes:
+// 0  = complete
+// 1  = fetch_and_ff
+// 2  = reconcile_divergence
+// 3  = push_branch
+// 4  = open_or_merge_pr
+// 5  = wait_or_inspect_ci
+// 6  = fix_failing_ci
+// 7  = reconcile_post_merge
+// 8  = retire_worktree
+// 9  = authenticate_github
+// 10 = clean_dirty_tree
+// 11 = inspect_unknown_state
+
+record GitHubLifecycleObservation {
+    canonical_repo_bound: bool,
+    is_linked_worktree: bool,
+    default_branch_resolved: bool,
+    upstream_configured: bool,
+    worktree_clean: bool,
+    // 0=unknown, 1=synced, 2=ahead, 3=behind, 4=diverged, 5=unpublished
+    sync_state: u64,
+    // True when remote ahead commits are automated badge-refresh commits only.
+    behind_is_badge_only: bool,
+    gh_authenticated: bool,
+    git_push_capable: bool,
+    pr_ops_available: bool,
+    workflow_ops_available: bool,
+    local_commit_present: bool,
+    local_commit_pushed: bool,
+    integrated_on_default_branch: bool,
+    post_merge_checkout_synced: bool,
+    worktree_retired: bool,
+    ci_run_observed: bool,
+    ci_bound_to_head_sha: bool,
+    // 0=unknown, 1=PASS, 2=FAIL, 3=PENDING, 4=STALE_REVISION
+    ci_verdict: u64,
+    badge_green: bool,
+    badge_bound_to_head_sha: bool
+}
+
+record GitHubLifecycleAssessment {
+    // Explicit stage booleans so consumers never conflate stages.
+    identity_known: bool,
+    synchronized: bool,
+    badge_drift_detected: bool,
+    published: bool,
+    integrated: bool,
+    revision_verified_pass: bool,
+    badge_proves_current_head: bool,
+    completion_admissible: bool,
+    // Concrete next action code (0..11)
+    next_action: u64,
+    // Explicit refusal/status reason:
+    // 0=complete, 1=unknown_repo_or_sync, 2=auth_missing, 3=dirty_worktree,
+    // 4=behind_remote_badge_drift, 5=behind_remote, 6=diverged_remote,
+    // 7=local_commit_not_published, 8=pushed_not_integrated,
+    // 9=ci_unobserved_or_stale, 10=ci_pending, 11=ci_failed,
+    // 12=post_merge_not_reconciled, 13=worktree_not_retired
+    reason_code: u64
+}
+
+fn assess_github_lifecycle(obs: GitHubLifecycleObservation) -> (result: GitHubLifecycleAssessment) {
+    let id_known: bool = obs.canonical_repo_bound && obs.default_branch_resolved;
+    let synced: bool = obs.sync_state == 1;
+    let badge_drift: bool = obs.sync_state == 3 && obs.behind_is_badge_only;
+    let published: bool = obs.local_commit_present && obs.local_commit_pushed;
+    let integrated: bool = published && obs.integrated_on_default_branch;
+    // A green badge never substitutes for revision-bound CI verification.
+    let verified_pass: bool = obs.ci_run_observed
+        && obs.ci_bound_to_head_sha
+        && obs.ci_verdict == 1;
+    let badge_current: bool = obs.badge_green
+        && obs.badge_bound_to_head_sha
+        && verified_pass;
+
+    if !id_known || obs.sync_state == 0 {
+        return GitHubLifecycleAssessment {
+            identity_known: id_known,
+            synchronized: false,
+            badge_drift_detected: false,
+            published: published,
+            integrated: integrated,
+            revision_verified_pass: verified_pass,
+            badge_proves_current_head: badge_current,
+            completion_admissible: false,
+            next_action: 11,
+            reason_code: 1
+        };
+    }
+
+    if !obs.gh_authenticated || !obs.git_push_capable {
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: synced,
+            badge_drift_detected: badge_drift,
+            published: published,
+            integrated: integrated,
+            revision_verified_pass: verified_pass,
+            badge_proves_current_head: badge_current,
+            completion_admissible: false,
+            next_action: 9,
+            reason_code: 2
+        };
+    }
+
+    if !obs.worktree_clean {
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: synced,
+            badge_drift_detected: badge_drift,
+            published: published,
+            integrated: integrated,
+            revision_verified_pass: verified_pass,
+            badge_proves_current_head: badge_current,
+            completion_admissible: false,
+            next_action: 10,
+            reason_code: 3
+        };
+    }
+
+    if obs.sync_state == 3 {
+        let rc: u64 = select(badge_drift, 4, 5);
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: false,
+            badge_drift_detected: badge_drift,
+            published: published,
+            integrated: integrated,
+            revision_verified_pass: verified_pass,
+            badge_proves_current_head: badge_current,
+            completion_admissible: false,
+            next_action: 1,
+            reason_code: rc
+        };
+    }
+
+    if obs.sync_state == 4 {
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: false,
+            badge_drift_detected: false,
+            published: published,
+            integrated: integrated,
+            revision_verified_pass: verified_pass,
+            badge_proves_current_head: badge_current,
+            completion_admissible: false,
+            next_action: 2,
+            reason_code: 6
+        };
+    }
+
+    // Local commit is not proof of publication.
+    if !published || obs.sync_state == 2 || obs.sync_state == 5 {
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: synced,
+            badge_drift_detected: false,
+            published: false,
+            integrated: false,
+            revision_verified_pass: verified_pass,
+            badge_proves_current_head: badge_current,
+            completion_admissible: false,
+            next_action: 3,
+            reason_code: 7
+        };
+    }
+
+    // Push is not proof of integration.
+    if !integrated {
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: synced,
+            badge_drift_detected: false,
+            published: true,
+            integrated: false,
+            revision_verified_pass: verified_pass,
+            badge_proves_current_head: badge_current,
+            completion_admissible: false,
+            next_action: 4,
+            reason_code: 8
+        };
+    }
+
+    // Merge is not proof of passing verification; badge is not proof of current revision.
+    if obs.ci_verdict == 2 {
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: synced,
+            badge_drift_detected: false,
+            published: true,
+            integrated: true,
+            revision_verified_pass: false,
+            badge_proves_current_head: false,
+            completion_admissible: false,
+            next_action: 6,
+            reason_code: 11
+        };
+    }
+
+    if obs.ci_verdict == 3 {
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: synced,
+            badge_drift_detected: false,
+            published: true,
+            integrated: true,
+            revision_verified_pass: false,
+            badge_proves_current_head: false,
+            completion_admissible: false,
+            next_action: 5,
+            reason_code: 10
+        };
+    }
+
+    if !verified_pass {
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: synced,
+            badge_drift_detected: false,
+            published: true,
+            integrated: true,
+            revision_verified_pass: false,
+            badge_proves_current_head: false,
+            completion_admissible: false,
+            next_action: 5,
+            reason_code: 9
+        };
+    }
+
+    if !obs.post_merge_checkout_synced {
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: false,
+            badge_drift_detected: false,
+            published: true,
+            integrated: true,
+            revision_verified_pass: true,
+            badge_proves_current_head: badge_current,
+            completion_admissible: false,
+            next_action: 7,
+            reason_code: 12
+        };
+    }
+
+    if obs.is_linked_worktree && !obs.worktree_retired {
+        return GitHubLifecycleAssessment {
+            identity_known: true,
+            synchronized: true,
+            badge_drift_detected: false,
+            published: true,
+            integrated: true,
+            revision_verified_pass: true,
+            badge_proves_current_head: badge_current,
+            completion_admissible: false,
+            next_action: 8,
+            reason_code: 13
+        };
+    }
+
+    return GitHubLifecycleAssessment {
+        identity_known: true,
+        synchronized: true,
+        badge_drift_detected: false,
+        published: true,
+        integrated: true,
+        revision_verified_pass: true,
+        badge_proves_current_head: badge_current,
+        completion_admissible: true,
+        next_action: 0,
+        reason_code: 0
+    };
+}

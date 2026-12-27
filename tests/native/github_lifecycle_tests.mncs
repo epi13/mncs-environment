@@ -1,0 +1,117 @@
+mncs 0.19;
+
+module mncs.environment.tests.github_lifecycle;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.environment.github_lifecycle.v1 as gh;
+
+fn base_complete_obs() -> (result: gh.GitHubLifecycleObservation) {
+    return gh.GitHubLifecycleObservation {
+        canonical_repo_bound: true,
+        is_linked_worktree: false,
+        default_branch_resolved: true,
+        upstream_configured: true,
+        worktree_clean: true,
+        sync_state: 1,
+        behind_is_badge_only: false,
+        gh_authenticated: true,
+        git_push_capable: true,
+        pr_ops_available: true,
+        workflow_ops_available: true,
+        local_commit_present: true,
+        local_commit_pushed: true,
+        integrated_on_default_branch: true,
+        post_merge_checkout_synced: true,
+        worktree_retired: true,
+        ci_run_observed: true,
+        ci_bound_to_head_sha: true,
+        ci_verdict: 1,
+        badge_green: true,
+        badge_bound_to_head_sha: true
+    };
+}
+
+test github_lifecycle_invariants_and_drift() -> (result: TestResult) {
+    // 1. Fully verified completion
+    let ok: gh.GitHubLifecycleAssessment = gh.assess_github_lifecycle(base_complete_obs());
+
+    // 2. Local commit NOT pushed -> NOT complete (next_action=3 push_branch)
+    let mut_unpushed: gh.GitHubLifecycleObservation = gh.GitHubLifecycleObservation {
+        canonical_repo_bound: true, is_linked_worktree: true, default_branch_resolved: true,
+        upstream_configured: true, worktree_clean: true, sync_state: 2, behind_is_badge_only: false,
+        gh_authenticated: true, git_push_capable: true, pr_ops_available: true, workflow_ops_available: true,
+        local_commit_present: true, local_commit_pushed: false, integrated_on_default_branch: false,
+        post_merge_checkout_synced: false, worktree_retired: false,
+        ci_run_observed: false, ci_bound_to_head_sha: false, ci_verdict: 0,
+        badge_green: true, badge_bound_to_head_sha: false
+    };
+    let a_unpushed: gh.GitHubLifecycleAssessment = gh.assess_github_lifecycle(mut_unpushed);
+
+    // 3. Pushed branch NOT merged -> NOT complete (next_action=4 open_or_merge_pr)
+    let a_pushed: gh.GitHubLifecycleAssessment = gh.assess_github_lifecycle(gh.GitHubLifecycleObservation {
+        canonical_repo_bound: true, is_linked_worktree: true, default_branch_resolved: true,
+        upstream_configured: true, worktree_clean: true, sync_state: 1, behind_is_badge_only: false,
+        gh_authenticated: true, git_push_capable: true, pr_ops_available: true, workflow_ops_available: true,
+        local_commit_present: true, local_commit_pushed: true, integrated_on_default_branch: false,
+        post_merge_checkout_synced: false, worktree_retired: false,
+        ci_run_observed: true, ci_bound_to_head_sha: true, ci_verdict: 1,
+        badge_green: true, badge_bound_to_head_sha: false
+    });
+
+    // 4. Merged with green badge on OLD SHA & unobserved CI -> NOT complete (reason=9)
+    let a_stale_badge: gh.GitHubLifecycleAssessment = gh.assess_github_lifecycle(gh.GitHubLifecycleObservation {
+        canonical_repo_bound: true, is_linked_worktree: false, default_branch_resolved: true,
+        upstream_configured: true, worktree_clean: true, sync_state: 1, behind_is_badge_only: false,
+        gh_authenticated: true, git_push_capable: true, pr_ops_available: true, workflow_ops_available: true,
+        local_commit_present: true, local_commit_pushed: true, integrated_on_default_branch: true,
+        post_merge_checkout_synced: true, worktree_retired: true,
+        ci_run_observed: true, ci_bound_to_head_sha: false, ci_verdict: 1,
+        badge_green: true, badge_bound_to_head_sha: false
+    });
+
+    // 5. Behind origin/main due to badge-refresh commit -> badge_drift_detected=true, next_action=1
+    let a_badge_drift: gh.GitHubLifecycleAssessment = gh.assess_github_lifecycle(gh.GitHubLifecycleObservation {
+        canonical_repo_bound: true, is_linked_worktree: false, default_branch_resolved: true,
+        upstream_configured: true, worktree_clean: true, sync_state: 3, behind_is_badge_only: true,
+        gh_authenticated: true, git_push_capable: true, pr_ops_available: true, workflow_ops_available: true,
+        local_commit_present: true, local_commit_pushed: true, integrated_on_default_branch: true,
+        post_merge_checkout_synced: true, worktree_retired: true,
+        ci_run_observed: true, ci_bound_to_head_sha: true, ci_verdict: 1,
+        badge_green: true, badge_bound_to_head_sha: true
+    });
+
+    // 6. Unknown sync state never becomes success (next_action=11)
+    let a_unknown: gh.GitHubLifecycleAssessment = gh.assess_github_lifecycle(gh.GitHubLifecycleObservation {
+        canonical_repo_bound: true, is_linked_worktree: false, default_branch_resolved: true,
+        upstream_configured: false, worktree_clean: true, sync_state: 0, behind_is_badge_only: false,
+        gh_authenticated: true, git_push_capable: true, pr_ops_available: true, workflow_ops_available: true,
+        local_commit_present: true, local_commit_pushed: false, integrated_on_default_branch: false,
+        post_merge_checkout_synced: false, worktree_retired: false,
+        ci_run_observed: false, ci_bound_to_head_sha: false, ci_verdict: 0,
+        badge_green: false, badge_bound_to_head_sha: false
+    });
+
+    // 7. Failing CI -> next_action=6 fix_failing_ci
+    let a_ci_fail: gh.GitHubLifecycleAssessment = gh.assess_github_lifecycle(gh.GitHubLifecycleObservation {
+        canonical_repo_bound: true, is_linked_worktree: false, default_branch_resolved: true,
+        upstream_configured: true, worktree_clean: true, sync_state: 1, behind_is_badge_only: false,
+        gh_authenticated: true, git_push_capable: true, pr_ops_available: true, workflow_ops_available: true,
+        local_commit_present: true, local_commit_pushed: true, integrated_on_default_branch: true,
+        post_merge_checkout_synced: true, worktree_retired: true,
+        ci_run_observed: true, ci_bound_to_head_sha: true, ci_verdict: 2,
+        badge_green: true, badge_bound_to_head_sha: false
+    });
+
+    return from_assertion(equals_bool(
+        true,
+        ok.completion_admissible && ok.next_action == 0 && ok.badge_proves_current_head
+            && !a_unpushed.completion_admissible && !a_unpushed.published && a_unpushed.next_action == 3
+            && !a_pushed.completion_admissible && a_pushed.published && !a_pushed.integrated && a_pushed.next_action == 4
+            && !a_stale_badge.completion_admissible && !a_stale_badge.revision_verified_pass && !a_stale_badge.badge_proves_current_head && a_stale_badge.reason_code == 9
+            && !a_badge_drift.completion_admissible && a_badge_drift.badge_drift_detected && a_badge_drift.next_action == 1 && a_badge_drift.reason_code == 4
+            && !a_unknown.completion_admissible && a_unknown.next_action == 11 && a_unknown.reason_code == 1
+            && !a_ci_fail.completion_admissible && a_ci_fail.next_action == 6 && a_ci_fail.reason_code == 11,
+        50601
+    ));
+}

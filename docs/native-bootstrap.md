@@ -8,6 +8,7 @@
 - `src/env/workspace.mncs` — project selection precedence (explicit definition > local `.mncs/environment.json` > read-only orientation), Git linked-worktree vs registered non-Git local project (`mncs-alpine`) handling, symlink boundary refusal, and repository observation transitions (`unchanged`, `content_changed`, `checkout_changed`, `unavailable`).
 - `src/env/claims.mncs` — Rights & Provenance preflight coordination, isolated linked-worktree claim-free eligibility vs claim-gated `main` and whole-tree Doctor, live expiry, CAS-protected handoff transfer, and worktree retirement eligibility.
 - `src/env/ambience.mncs` — readiness classification (`ready`, `degraded`, `blocked`), bounded entry-context compaction, and projection freshness/epoch invalidation.
+- `src/env/github_lifecycle.mncs` — machine-readable GitHub development & integration lifecycle assessment (canonical repo/branch binding, sync & badge-drift detection, publication vs integration vs revision-bound verification invariants, fail-closed unknown state, and concrete next-action guidance).
 - `src/env/orchestrator.mncs` — end-to-end operational composition integrating `mncs-environment`, `mncs-platform`, `mncs-vm`, and `mncs-stdlib`, including Fabric worker placement and CLI command parsing.
 
 ## Standalone Bootstrap & Measurements
