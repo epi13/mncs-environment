@@ -218,7 +218,7 @@
   "purpose": "mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration.",
   "repository": "mncs-environment",
   "schema_version": "mncs.project-view/1",
-  "source_identity": "sha256:a058a692ae341044560c016552d700a2a50ec55c50740bfc63b71d2877fc83f5",
+  "source_identity": "sha256:5a00c735a2c885196a4fec74de20be6ddb23b38f3a3de76e2791fe2511579c5f",
   "structure": {
     "layout": "mncs.repository-layout/1",
     "surfaces": [
