@@ -700,6 +700,7 @@ class StoreSessionStore(SessionStore):
         store_package_dir: str | Path | None = None,
         store_runtime: dict[str, str] | None = None,
         defer_mutation: bool = True,
+        prepared_session=None,
     ):
         from .store_backend import StoreBackend
 
@@ -709,6 +710,7 @@ class StoreSessionStore(SessionStore):
             verify_on_open=verify_on_open,
             store_package_dir=store_package_dir,
             store_runtime=store_runtime,
+            **({"prepared_session": prepared_session} if prepared_session is not None else {}),
             **({"defer_mutation": True} if defer_mutation else {}),
         )
 
@@ -957,6 +959,7 @@ def open_store(
     store_package_dir: str | Path | None = None,
     store_runtime: dict[str, str] | None = None,
     defer_mutation: bool = True,
+    prepared_session=None,
 ) -> SessionStore:
     """Open the canonical Store backend or the explicit file debug projection.
 
@@ -981,6 +984,7 @@ def open_store(
             verify_on_open=verify_on_open,
             store_package_dir=store_package_dir,
             store_runtime=store_runtime,
+            **({"prepared_session": prepared_session} if prepared_session is not None else {}),
             **({} if defer_mutation else {"defer_mutation": False}),
         )
     raise ValueError(f"unknown session store backend {backend!r}")

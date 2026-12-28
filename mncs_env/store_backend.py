@@ -86,7 +86,21 @@ _STORE_RUNTIME_KEYS = (
 def _selected_store_runtime(runtime: dict[str, str] | None, cache_dir: Path | None = None):
     """Open a Store session with its Environment-selected MNCS toolchain."""
     if runtime is None:
-        yield
+        # The default Store binding has no explicit compiler selection. Only
+        # redirect derived artifacts for an owner-provided native cache.
+        if cache_dir is None or not Path(os.environ.get("MNCS_NATIVE_APPLICATION_CACHE_DIR", "")).is_absolute():
+            yield
+            return
+        with _STORE_RUNTIME_LOCK:
+            previous_cache = os.environ.get("MNCS_STORE_ARTIFACT_CACHE")
+            try:
+                os.environ["MNCS_STORE_ARTIFACT_CACHE"] = str(cache_dir.resolve())
+                yield
+            finally:
+                if previous_cache is None:
+                    os.environ.pop("MNCS_STORE_ARTIFACT_CACHE", None)
+                else:
+                    os.environ["MNCS_STORE_ARTIFACT_CACHE"] = previous_cache
         return
     if not set(_STORE_RUNTIME_KEYS) <= set(runtime) or set(runtime) - {*_STORE_RUNTIME_KEYS, "MNCS_STDLIB_ROOT"}:
         raise ValueError("selected Store runtime must bind the complete MNCS toolchain")
@@ -179,6 +193,28 @@ def _load_store_api(store_package_dir: str | Path | None = None):
             f"checkout or set MNCS_STORE_PYTHON ({error})"
         ) from error
     return EmbeddedStore, StoreError, StoreResultCode
+
+
+def store_cache_dir(state_dir: Path) -> Path:
+    """Use the owner's writable native cache, independent of canonical state."""
+    owner = Path(os.environ.get("MNCS_NATIVE_APPLICATION_CACHE_DIR", ""))
+    if owner.is_absolute():
+        return owner / "mncs-store"
+    return state_dir.resolve() / "provider-cache" / "mncs-store"
+
+
+@contextmanager
+def prepare_store_runtime(state_dir, package, runtime):
+    """Admit code only. No head, generation, claims or recovery before locking."""
+    _load_store_api(package)
+    from mncs_store import StoreSession
+
+    with _selected_store_runtime(runtime, store_cache_dir(Path(state_dir))):
+        session = StoreSession()
+    try:
+        yield session
+    finally:
+        session.close()
 
 
 def _event_identity(session_id: str, sequence: int) -> bytes:
@@ -511,6 +547,7 @@ class StoreBackend:
         store_package_dir: str | Path | None = None,
         store_runtime: dict[str, str] | None = None,
         defer_mutation: bool = False,
+        prepared_session=None,
     ):
         EmbeddedStore, StoreError, StoreResultCode = _load_store_api(store_package_dir)
         self._api = (EmbeddedStore, StoreError, StoreResultCode)
@@ -526,9 +563,12 @@ class StoreBackend:
         self._binding_cache_lock = threading.RLock()
         self._binding_cache_store = None
         self._binding_directories: OrderedDict[int, _BindingDirectory] = OrderedDict()
-        with _selected_store_runtime(self.store_runtime, self.state_dir / "provider-cache" / "mncs-store"):
+        with _selected_store_runtime(self.store_runtime, store_cache_dir(self.state_dir)):
             if defer_mutation and (self.path / "head").is_file():
-                self._store = EmbeddedStore(self.path, read_only=True)
+                self._store = EmbeddedStore(
+                    self.path, read_only=True,
+                    **({"session": prepared_session} if prepared_session is not None else {}),
+                )
             else:
                 self._store = EmbeddedStore(self.path, verify_on_open=verify_on_open)
         recovery = getattr(self._store, "recovery_result", None)

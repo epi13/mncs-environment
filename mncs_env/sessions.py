@@ -6748,10 +6748,8 @@ class Session:
                 if isinstance(store_runtime, dict):
                     contextual.update(store_runtime)
                     contextual["MNCS_STORE_PYTHON"] = provider["python_package"]
-                    contextual["MNCS_STORE_ARTIFACT_CACHE"] = str(
-                        self.store.state_dir.resolve()
-                        / "provider-cache" / "mncs-store"
-                    )
+                    from .store_backend import store_cache_dir
+                    contextual["MNCS_STORE_ARTIFACT_CACHE"] = str(store_cache_dir(self.store.state_dir))
         declared = set((binding.get("fixed_env") or {}).keys())
         declared_toolchain_env = binding.get("toolchain_env")
         if isinstance(declared_toolchain_env, str) and declared_toolchain_env:

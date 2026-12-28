@@ -8,7 +8,7 @@ import json
 import os
 import stat
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import (
@@ -1871,7 +1871,17 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
         or len(authenticated_principal_id) > 256
     ):
         raise EntryError("authenticated Environment principal is invalid", "principal-invalid")
-    with entry_lock(state_dir, backend) as lock:
+    from .store_backend import prepare_store_runtime
+
+    # Runtime admission does not observe canonical state. Keep selection,
+    # generation reads, recovery and publication inside the same lock.
+    binding = None
+    if (backend == "store" and authenticated_principal_id is not None
+            and (Path(state_dir) / "store" / "head").is_file()):
+        binding = _selected_store_binding(root, definition)
+    preparing_at = time.monotonic()
+    admission = prepare_store_runtime(state_dir, *binding) if binding is not None else nullcontext()
+    with admission as prepared, entry_lock(state_dir, backend) as lock:
         acquired_at = time.monotonic()
         lock_waited = float(lock.get("waited_seconds", 0.0))
         session = None
@@ -1884,7 +1894,14 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
         if backend == "store":
             store_package, store_runtime = _selected_store_binding(root, definition)
         opening_at = time.monotonic()
-        store = open_store(state_dir, backend, store_package_dir=store_package, store_runtime=store_runtime, defer_mutation=True)
+        if prepared is not None and (store_package, store_runtime) != binding:
+            raise EntryError("selected Store runtime changed during entry", "store-runtime-changed",
+                             publication_completed=False, next="retry the same command")
+        store = open_store(
+            state_dir, backend, store_package_dir=store_package,
+            store_runtime=store_runtime, defer_mutation=True,
+            **({"prepared_session": prepared} if prepared is not None else {}),
+        )
         try:
             opened_at = time.monotonic()
             upgraded = False
@@ -2505,6 +2522,7 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
             result["entry"]["timing_ms"] = {
                 "lock_wait": round(lock_waited * 1000, 3),
                 "store_open": round((opened_at - opening_at) * 1000, 3),
+                "runtime_preparation": round(max(0, acquired_at - preparing_at - lock_waited) * 1000, 3),
                 "selection_and_session": round((ambient_at - opened_at) * 1000, 3),
                 "ambient_and_context": round((time.monotonic() - ambient_at) * 1000, 3),
                 "lock_held_to_response": round((time.monotonic() - acquired_at) * 1000, 3),
