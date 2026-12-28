@@ -234,12 +234,12 @@
     }
   ],
   "entry": [
-    "./scripts/mncs-env enter --consumer my-agent"
+    "for suite in tests/native/*.mncs; do\n  mncs-gen10 test \"$suite\" --library src --library native --library \"${MNCS_PLATFORM_SRC:-../mncs-platform/src}\" --library ../mncs-vm/src --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json || exit 1\ndone"
   ],
   "purpose": "mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration.",
   "repository": "mncs-environment",
   "schema_version": "mncs.project-view/1",
-  "source_identity": "sha256:a81df634ac70e9ee3b793923d02a04b5f7ad803564ba29cf0ec4e0e0874c0dca",
+  "source_identity": "sha256:cce65578dceb0d41937ee4ebcebac3db198e52527ebf58ba62056bf8af8b58b8",
   "structure": {
     "layout": "mncs.repository-layout/1",
     "surfaces": [

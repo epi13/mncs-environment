@@ -4,11 +4,11 @@ This document records the Gen-10 transition of `mncs-environment` from source-le
 
 ## 1. New Live Operational Modules & Daily-Use Entry Point
 
-- **`src/env/live_ops.mncs`** (`mncs.environment.live_ops.v1`):
+- **`src/environment/live_ops.mncs`** (`mncs.environment.live_ops.v1`):
   - **Milestone A — Live Workspace Discovery & Entry**: `discover_live_workspace()` inspects real granted directories (supporting both Git repos and non-Git Alpine native workspaces without requiring Git), checks `project.json`, `project-view.json` freshness, `provider.bound`, `README.md`, `sample_suite.mncs`, `env-session.dat`, and `env-checkpoint.dat`. `env_live_enter()` enforces read-only vs authorized mutation preflight and durably persists `env-session.dat` (`ES01:ACTIVE:0001`) via `mncs.platform.fs_durable.v1`.
   - **Milestone B — Durable Checkpointing & Cold Continuation**: `env_live_checkpoint()` persists framed `EC01:STEP:00000<d>` records with `fs_sync_at` barriers; `env_live_continue()` recovers session and checkpoint across OS process termination, advances the step durably, and refuses stale or corrupt replay (`refusal_code=3`).
   - **Milestone C — Integrated Maintenance & Verification**: `env_live_maintain_and_verify()` regenerates stale `project-view.json` (preserving `README.md`), repairs `provider.bound` (`ProviderUnbound(2) -> Healthy(0)`), discovers `sample_suite.mncs`, invokes real `mncs-gen10 test` via `mncs.platform.process_live.v1` (explicit argv, zero shell), verifies exit status and captured stdout, and durably writes `test-receipt.json`.
-- **`src/env/knowledge_store.mncs`** (`mncs.environment.knowledge_store.v1`):
+- **`src/environment/knowledge_store.mncs`** (`mncs.environment.knowledge_store.v1`):
   - **Milestone D — Integrated Durable Knowledge**:
     - **Atlas** (`atlas-journal.log`, `AT` magic): durable append & cold-process recovery.
     - **Commons** (`commons-pressures.log`, `CM` magic): duplicate-pressure prevention (`commons_submit_pressure_dedup` returns `status=1` on duplicate, keeping store at 16 B / 1 record).

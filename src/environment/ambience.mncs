@@ -108,22 +108,42 @@ fn plan_context_budget(
     if !limits_ok {
         return ContextBudgetPlan { valid: false, modes: [0; 7], block_count: 0, final_total_bytes: 0 };
     }
-    iterate i over blocks carrying init_total: u64 = 0 {
-        next init_total = init_total +% blocks[i].expanded_bytes;
+    // Apply mandatory per-layer and attention limits before deciding whether
+    // aggregate pressure justifies hiding any otherwise useful detail.
+    iterate i over blocks carrying base: ContextBudgetPlan = ContextBudgetPlan {
+        valid: true, modes: [0; 7], block_count: blocks.len, final_total_bytes: 0
+    } {
+        let b: ContextBlock = blocks[i];
+        let m: u64 = select_block_mode(b, 0, healthy_limit, degraded_limit, total_limit, attention_limit);
+        let size: u64 = block_planned_bytes(b, m);
+        let fits: bool = size <= select(b.degraded, degraded_limit, healthy_limit);
+        next base = ContextBudgetPlan { ..base,
+            valid: base.valid && fits,
+            modes: replace(base.modes, i, m),
+            final_total_bytes: base.final_total_bytes + select(fits, size, 0)
+        };
     }
-    iterate j over blocks carrying modes: [u64; 7] = [0; 7] {
-        let m: u64 = select_block_mode(blocks[j], init_total, healthy_limit, degraded_limit, total_limit, attention_limit);
-        next modes = replace(modes, j, m);
+    if !base.valid { return base; }
+    let full: ContextBudgetPlan = reduce_context(blocks, base, total_limit, 1);
+    let compact: ContextBudgetPlan = reduce_context(blocks, full, total_limit, 2);
+    return ContextBudgetPlan { ..compact, valid: compact.final_total_bytes <= total_limit };
+}
+
+// Preserve input order and stop reducing as soon as the packet fits.
+// A handle must actually save bytes to justify another retrieval.
+fn reduce_context(blocks: [ContextBlock; up_to 7], plan: ContextBudgetPlan,
+    limit: u64, mode: u64) -> (result: ContextBudgetPlan) {
+    iterate i over blocks carrying state: ContextBudgetPlan = plan {
+        let old: u64 = block_planned_bytes(blocks[i], state.modes[i]);
+        let size: u64 = block_planned_bytes(blocks[i], mode);
+        let use_handle: bool = state.final_total_bytes > limit && state.modes[i] < mode && size < old;
+        let chosen: u64 = select(use_handle, mode, state.modes[i]);
+        next state = ContextBudgetPlan { ..state,
+            modes: replace(state.modes, i, chosen),
+            final_total_bytes: state.final_total_bytes - old + select(use_handle, size, old)
+        };
     }
-    iterate k over blocks carrying final_bytes: u64 = 0 {
-        next final_bytes = final_bytes +% block_planned_bytes(blocks[k], modes[k]);
-    }
-    return ContextBudgetPlan {
-        valid: true,
-        modes: modes,
-        block_count: blocks.len,
-        final_total_bytes: final_bytes
-    };
+    return state;
 }
 
 // Compute projection freshness after an observed repository change event.

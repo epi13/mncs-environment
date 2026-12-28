@@ -11,6 +11,7 @@ mncs 0.19;
 module mncs.environment.cli_live.v1;
 
 use mncs.std.application.v1 as app;
+use mncs.std.byte_writer.v1 as bw;
 use mncs.platform.fs_durable.v1 as fsd;
 use mncs.environment.live_ops.v1 as ops;
 use mncs.environment.github_lifecycle.v1 as gh_life;
@@ -26,23 +27,41 @@ fn out_enter_ok() -> (result: [byte; up_to 1024]) {
     ];
 }
 
-fn out_status_healthy() -> (result: [byte; up_to 1024]) {
-    // {"cmd":"status","project_valid":true,"projection_fresh":true,"provider_bound":true}\n
-    return [
-        123, 34, 99, 109, 100, 34, 58, 34, 115, 116, 97, 116, 117, 115, 34, 44,
-        34, 112, 114, 111, 106, 101, 99, 116, 95, 118, 97, 108, 105, 100, 34, 58, 116, 114, 117, 101, 44,
-        34, 112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 95, 102, 114, 101, 115, 104, 34, 58, 116, 114, 117, 101, 44,
-        34, 112, 114, 111, 118, 105, 100, 101, 114, 95, 98, 111, 117, 110, 100, 34, 58, 116, 114, 117, 101, 125, 10
-    ];
+fn flag(value: bool) -> (result: [byte; up_to 64]) {
+    if value { return [116, 114, 117, 101]; }
+    return [102, 97, 108, 115, 101];
 }
 
-fn out_status_needs_maint() -> (result: [byte; up_to 1024]) {
-    // {"cmd":"status","project_valid":true,"needs_maintenance":true}\n
-    return [
-        123, 34, 99, 109, 100, 34, 58, 34, 115, 116, 97, 116, 117, 115, 34, 44,
-        34, 112, 114, 111, 106, 101, 99, 116, 95, 118, 97, 108, 105, 100, 34, 58, 116, 114, 117, 101, 44,
-        34, 110, 101, 101, 100, 115, 95, 109, 97, 105, 110, 116, 101, 110, 97, 110, 99, 101, 34, 58, 116, 114, 117, 101, 125, 10
-    ];
+fn status_packet(obs: ops.LiveWorkspaceObservation) -> (result: [byte; up_to 1024]) {
+    // Project discovery checks the prefix only. Never imply schema validation.
+    let w0: bw.ByteWriter = bw.append(bw.open(), [123, 34, 99, 109, 100, 34, 58, 34, 115, 116, 97, 116, 117, 115, 34, 44, 34, 112, 114, 111, 106, 101, 99, 116, 95, 100, 101, 116, 101, 99, 116, 101, 100, 34, 58, 116, 114, 117, 101]);
+    // needs_maintenance
+    let w1: bw.ByteWriter = bw.append(bw.append(w0, [44, 34, 110, 101, 101, 100, 115, 95, 109, 97, 105, 110, 116, 101, 110, 97, 110, 99, 101, 34, 58]), flag(!obs.projection_fresh || !obs.provider_bound));
+    // projection_fresh
+    let w2: bw.ByteWriter = bw.append(bw.append(w1, [44, 34, 112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 95, 102, 114, 101, 115, 104, 34, 58]), flag(obs.projection_fresh));
+    // provider_bound
+    let w3: bw.ByteWriter = bw.append(bw.append(w2, [44, 34, 112, 114, 111, 118, 105, 100, 101, 114, 95, 98, 111, 117, 110, 100, 34, 58]), flag(obs.provider_bound));
+    // active_session
+    let w4: bw.ByteWriter = bw.append(bw.append(w3, [44, 34, 97, 99, 116, 105, 118, 101, 95, 115, 101, 115, 115, 105, 111, 110, 34, 58]), flag(obs.has_active_session));
+    // checkpoint_valid
+    let w5: bw.ByteWriter = bw.append(bw.append(w4, [44, 34, 99, 104, 101, 99, 107, 112, 111, 105, 110, 116, 95, 118, 97, 108, 105, 100, 34, 58]), flag(obs.has_checkpoint));
+    // test_discovered
+    let w6: bw.ByteWriter = bw.append(bw.append(w5, [44, 34, 116, 101, 115, 116, 95, 100, 105, 115, 99, 111, 118, 101, 114, 101, 100, 34, 58]), flag(obs.has_test_suite));
+    return bw.finish(bw.append(w6, [125, 10]));
+}
+
+fn resume_error(code: u64) -> (result: [byte; up_to 1024]) {
+    // session_missing_or_invalid
+    if code == 1 { return [123, 34, 101, 114, 114, 111, 114, 34, 58, 34, 115, 101, 115, 115, 105, 111, 110, 95, 109, 105, 115, 115, 105, 110, 103, 95, 111, 114, 95, 105, 110, 118, 97, 108, 105, 100, 34, 125, 10]; }
+    // checkpoint_missing
+    if code == 2 { return [123, 34, 101, 114, 114, 111, 114, 34, 58, 34, 99, 104, 101, 99, 107, 112, 111, 105, 110, 116, 95, 109, 105, 115, 115, 105, 110, 103, 34, 125, 10]; }
+    // checkpoint_stale_or_corrupt
+    if code == 3 { return [123, 34, 101, 114, 114, 111, 114, 34, 58, 34, 99, 104, 101, 99, 107, 112, 111, 105, 110, 116, 95, 115, 116, 97, 108, 101, 95, 111, 114, 95, 99, 111, 114, 114, 117, 112, 116, 34, 125, 10]; }
+    // write_denied
+    if code == 4 { return [123, 34, 101, 114, 114, 111, 114, 34, 58, 34, 119, 114, 105, 116, 101, 95, 100, 101, 110, 105, 101, 100, 34, 125, 10]; }
+    // checkpoint_publish_failed
+    if code == 5 { return [123, 34, 101, 114, 114, 111, 114, 34, 58, 34, 99, 104, 101, 99, 107, 112, 111, 105, 110, 116, 95, 112, 117, 98, 108, 105, 115, 104, 95, 102, 97, 105, 108, 101, 100, 34, 125, 10]; }
+    return out_error();
 }
 
 fn out_checkpoint_ok() -> (result: [byte; up_to 1024]) {
@@ -103,10 +122,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         if !obs.has_project_json {
             return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
         }
-        if obs.projection_fresh && obs.provider_bound {
-            return app.success(out_status_healthy());
-        }
-        return app.success(out_status_needs_maint());
+        return app.success(status_packet(obs));
     }
 
     let arg0: [byte; up_to 1024] = ctx.argv[0];
@@ -132,6 +148,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         } else {
             let resumed: ops.LiveContinueReceipt = ops.env_live_continue(1, true);
             if resumed.recovered && resumed.next_step == 2 { return app.success(packet); }
+            return app.ApplicationExit { stdout: resume_error(resumed.refusal_code), stderr: [], exit_code: 5 };
         }
         return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 5 };
     }
@@ -150,10 +167,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         if !obs.has_project_json {
             return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };
         }
-        if obs.projection_fresh && obs.provider_bound {
-            return app.success(out_status_healthy());
-        }
-        return app.success(out_status_needs_maint());
+        return app.success(status_packet(obs));
     }
     if is_checkpoint {
         // checkpoint step 1
@@ -169,7 +183,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         if cont.recovered && cont.next_step == 2 {
             return app.success(out_resume_ok());
         }
-        return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 5 };
+        return app.ApplicationExit { stdout: resume_error(cont.refusal_code), stderr: [], exit_code: 5 };
     }
     if is_knowledge {
         let packet: [byte; up_to 1024] = atlas.handoff();

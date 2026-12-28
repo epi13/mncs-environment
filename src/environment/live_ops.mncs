@@ -41,7 +41,7 @@ record LiveEntryReceipt {
 
 record LiveContinueReceipt {
     recovered: bool,
-    refusal_code: u64, // 0=ok, 1=no_session, 2=no_checkpoint, 3=stale_or_corrupt_checkpoint, 4=mutation_unauthorized
+    refusal_code: u64, // 0=ok, 1=no_session, 2=no_checkpoint, 3=stale_or_corrupt_checkpoint, 4=mutation_unauthorized, 5=publish_failed
     session_valid: bool,
     checkpoint_step: u64,
     next_step: u64,
@@ -161,7 +161,8 @@ fn active_session_payload() -> (result: [byte; up_to 64]) {
 
 fn checkpoint_payload(step_digit: u64) -> (result: [byte; up_to 64]) {
     // 16-byte framed checkpoint record: "EC01:STEP:00000<d>" (step_digit 0..9 -> ASCII 48+d)
-    let d: byte = (48 + (step_digit % 10)) as byte;
+    if step_digit > 9 { return []; }
+    let d: byte = (48 + step_digit) as byte;
     return [69, 67, 48, 49, 58, 83, 84, 69, 80, 58, 48, 48, 48, 48, 48, d];
 }
 
@@ -198,10 +199,7 @@ fn arg_library_flag() -> (result: [byte; up_to 1024]) {
 // --- Pure helpers (unit-testable without effects) ---
 
 fn is_valid_session_bytes(raw: [byte; up_to 64]) -> (result: bool) {
-    if raw.len != 16 {
-        return false;
-    }
-    return raw[0] == 69 && raw[1] == 83 && raw[2] == 48 && raw[3] == 49;
+    return fsd.bytes_eq_64(raw, active_session_payload());
 }
 
 fn parse_checkpoint_step(raw: [byte; up_to 64]) -> (result: u64) {
@@ -216,7 +214,9 @@ fn parse_checkpoint_step(raw: [byte; up_to 64]) -> (result: u64) {
     if last < 48 || last > 57 {
         return 999;
     }
-    return last - 48;
+    let step: u64 = last - 48;
+    if !fsd.bytes_eq_64(raw, checkpoint_payload(step)) { return 999; }
+    return step;
 }
 
 fn evaluate_entry_authorization(writable_requested: bool, write_authorized: bool) -> (result: bool) {
@@ -327,7 +327,7 @@ fn env_live_checkpoint(step_digit: u64) -> (result: fsd.DurableOpReceipt)
     effect fs_write authorized_by fs_root
 {
     let sess_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_session_file());
-    if !is_valid_session_bytes(sess_raw) {
+    if step_digit > 9 || !is_valid_session_bytes(sess_raw) {
         return fsd.DurableOpReceipt {
             status: 1, pre_generation: 0, post_generation: 0,
             entry_index: 1024, bytes_written: 0, sync_barriers: 0, verified_readback: false
@@ -363,7 +363,7 @@ fn env_live_continue(expected_step: u64, write_authorized: bool) -> (result: Liv
         };
     }
     let cur_step: u64 = parse_checkpoint_step(chk_raw);
-    if cur_step >= 10 || cur_step != expected_step {
+    if cur_step >= 9 || cur_step != expected_step {
         // Refuse corrupt or stale checkpoint replay!
         return LiveContinueReceipt {
             recovered: false, refusal_code: 3, session_valid: true,
@@ -376,25 +376,37 @@ fn env_live_continue(expected_step: u64, write_authorized: bool) -> (result: Liv
             checkpoint_step: cur_step, next_step: cur_step, sync_barriers: 0
         };
     }
-    let next_s: u64 = (cur_step + 1) % 10;
+    let next_s: u64 = cur_step + 1;
     let rec: fsd.DurableOpReceipt = fsd.fs_durable_replace(
         name_checkpoint_file(),
         name_checkpoint_tmp(),
         checkpoint_payload(next_s),
-        0,
-        false
+        16,
+        true
     );
     return LiveContinueReceipt {
         recovered: rec.status == 0 && rec.verified_readback,
-        refusal_code: select(rec.status == 0, 0, 3),
+        refusal_code: select(rec.status == 0 && rec.verified_readback, 0, 5),
         session_valid: true,
         checkpoint_step: cur_step,
-        next_step: next_s,
+        next_step: select(rec.status == 0 && rec.verified_readback, next_s, cur_step),
         sync_barriers: rec.sync_barriers
     };
 }
 
 // --- Milestone C: Integrated Projection Maintenance, Doctor Repair & Test Execution ---
+
+// The trusted Test provider reports the canonical selection first in text
+// mode. Only its bounded header is needed, even for large test inventories.
+fn has_passing_selection(output: [byte; up_to 1024]) -> (result: bool) {
+    // native mncs-test: PASS followed by selection and available_test_count
+    let header: [byte; up_to 64] = [110, 97, 116, 105, 118, 101, 32, 109, 110, 99, 115, 45, 116, 101, 115, 116, 58, 32, 80, 65, 83, 83, 10, 115, 101, 108, 101, 99, 116, 105, 111, 110, 58, 32, 123, 34, 97, 118, 97, 105, 108, 97, 98, 108, 101, 95, 116, 101, 115, 116, 95, 99, 111, 117, 110, 116, 34, 58];
+    if output.len <= header.len { return false; }
+    iterate i over header carrying matches: bool = true {
+        next matches = matches && header[i] == output[i];
+    }
+    return matches && output[header.len] >= 49 && output[header.len] <= 57;
+}
 
 fn env_live_maintain_and_verify(
     runner_exe: [byte; up_to 1024],
@@ -452,8 +464,9 @@ fn env_live_maintain_and_verify(
 
     let req: proc.ProcessRequest = proc.ProcessRequest {
         program: runner_exe,
-        argv: [arg_test(), suite_path, arg_library_flag(), test_lib_root],
-        argv_count: 4,
+        argv: [arg_test(), suite_path, arg_library_flag(), test_lib_root,
+            [45, 45, 102, 111, 114, 109, 97, 116], [116, 101, 120, 116]],
+        argv_count: 6,
         current_dir: cwd,
         environment: [],
         environment_count: 0,
@@ -466,7 +479,7 @@ fn env_live_maintain_and_verify(
         deadline_ms: 10000
     };
     let pres: proc.ProcessResult = proc.run(req);
-    let verified: bool = pres.has_exit_code && pres.exit_code == 0 && !pres.timed_out && pres.stdout.len > 10;
+    let verified: bool = pres.has_exit_code && pres.exit_code == 0 && !pres.timed_out && pres.success && has_passing_selection(pres.stdout);
     let trec_payload: [byte; up_to 64] = select(verified, pass_test_receipt_payload(), fail_test_receipt_payload());
     let trec: fsd.DurableOpReceipt = fsd.fs_durable_replace(
         name_test_receipt(),
@@ -483,7 +496,7 @@ fn env_live_maintain_and_verify(
         doctor_after: doc_after,
         test_discovered: true,
         test_exit_code: pres.exit_code,
-        test_assertions_verified: verified,
+        test_assertions_verified: verified && trec.status == 0 && trec.verified_readback,
         total_sync_barriers: proj_rec.sync_barriers + doc_rec.sync_barriers + trec.sync_barriers,
         test_duration_ms: pres.duration_ms
     };

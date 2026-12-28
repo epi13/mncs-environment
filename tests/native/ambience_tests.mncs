@@ -42,3 +42,26 @@ test readiness_context_budget_and_projections() -> (result: TestResult) {
         50201
     ));
 }
+
+test enforce_aggregate_budget_or_refuse() -> (result: TestResult) {
+    let block: amb.ContextBlock = amb.ContextBlock {
+        expanded_bytes: 4000, full_handle_bytes: 2500, minimal_handle_bytes: 300,
+        attention_count: 2, degraded: true
+    };
+    let bounded: amb.ContextBudgetPlan = amb.plan_context_budget([block, block], 1024, 4096, 4096, 2);
+    let large: amb.ContextBlock = amb.ContextBlock { ..block, minimal_handle_bytes: 2400 };
+    let impossible: amb.ContextBudgetPlan = amb.plan_context_budget([large, large], 1024, 4096, 4096, 2);
+    return from_assertion(equals_bool(true, bounded.valid && bounded.final_total_bytes == 2800
+        && !impossible.valid, 50202));
+}
+
+test preserve_small_context_after_required_compaction() -> (result: TestResult) {
+    let small: amb.ContextBlock = amb.ContextBlock {
+        expanded_bytes: 80, full_handle_bytes: 100, minimal_handle_bytes: 60,
+        attention_count: 0, degraded: false
+    };
+    let big: amb.ContextBlock = amb.ContextBlock { ..small, expanded_bytes: 5000 };
+    let plan: amb.ContextBudgetPlan = amb.plan_context_budget([small, big], 1024, 2048, 4096, 2);
+    return from_assertion(equals_bool(true, plan.valid && plan.modes[0] == 0
+        && plan.modes[1] == 1 && plan.final_total_bytes == 180, 50203));
+}

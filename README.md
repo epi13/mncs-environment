@@ -7,16 +7,15 @@ mncs-environment owns session composition, authority projection, and campaign li
 
 ```bash
 for suite in tests/native/*.mncs; do
-  mncs-gen10 test "$suite" --library src/env --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json
+  mncs-gen10 test "$suite" --library src --library native --library "${MNCS_PLATFORM_SRC:-../mncs-platform/src}" --library ../mncs-vm/src --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json || exit 1
 done
 ```
 
-See [docs/native-bootstrap.md](docs/native-bootstrap.md), [docs/live-operational-convergence.md](docs/live-operational-convergence.md), and [evidence/gen10-native-environment-convergence-20261226.json](evidence/gen10-native-environment-convergence-20261226.json) for the Gen-10 pure-MNCS Environment implementation, GitHub lifecycle assessment (`src/env/github_lifecycle.mncs`), and live `run-app` CLI (`apps/mncs-env-live.json`).
-
 Declared capabilities (declarations do not establish execution health):
 
-- `ambient-projection-coherence/2` — session-bound semantic projection lifecycle and interpretation; read/write effects require Environment authority (experimental)
-- `campaign-state-inspection/2` — read the complete durable campaign evidence and delivery ledger for the authorized session with a bounded 128 KiB capture budget (experimental)
+- `ambient-projection-coherence/2` — semantic-projection-lifecycle-and-interpretation (experimental)
+- `campaign-state-inspection/2` — read-only-campaign-state-and-environmental-capability-intelligence (experimental)
+- `projection-evidence-inspection/2` — read-only-projection-evidence-inspection (experimental)
 - `workspace-discovery/1` — read-only-workspace-discovery (experimental)
 - `workspace-readiness/1` — read-only-workspace-readiness (experimental)
 
@@ -25,40 +24,9 @@ Semantic sources and ownership: `.mncs/projections.json`.
 
 Canonical machine-native development environment for assembling work intent, repository state, services, capabilities, triggers, memory, authority, provenance, and execution context into a coherent entry point for agents and other MNCS consumers.
 
-Temporary experiment outputs can use `mncs-env scratch <session> --allocate <label>`.
-Environment records the private workspace and cleans it on completion or failure;
-checkpoint and handoff retain it. The context exposes `actions.scratch`, and
-`scratch <session> --clean` retries deferred cleanup. See
-[disposable workspace lifecycle](docs/ENTRY.md#session-owned-disposable-workspaces).
+The command above expects sibling native checkouts. If Platform main is in a linked worktree, set `MNCS_PLATFORM_SRC` to its absolute `src` directory. Tests use the module paths directly. No copied library tree is needed.
 
-Enter from this checkout (or a subdirectory):
-
-```bash
-for suite in tests/native/*.mncs; do
-  mncs-gen10 test "$suite" --library src/env --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json
-done
-```
-
-See [docs/native-bootstrap.md](docs/native-bootstrap.md), [docs/live-operational-convergence.md](docs/live-operational-convergence.md), and [evidence/gen10-native-environment-convergence-20261226.json](evidence/gen10-native-environment-convergence-20261226.json) for the Gen-10 pure-MNCS Environment implementation, GitHub lifecycle assessment (`src/env/github_lifecycle.mncs`), and live `run-app` CLI (`apps/mncs-env-live.json`).
-
-Entry discovers `.mncs/environment.json`, inspects its bounded selection of
-MNCS providers, creates or reuses durable work, reconciles declared services,
-and returns JSON context with identity, projects, toolchain, readiness, and
-callable actions. Repeat the same command to continue. No PATH installation
-or setup environment variables are required in the standard sibling layout.
-See [the entry contract](docs/ENTRY.md) for selection, recovery, and provider
-readiness declarations. To require resident Forge, use
-`./scripts/mncs-env enter --consumer my-agent --definition samples/forge-resident.environment.json`.
-The selected Forge must publish its resident descriptors. Provider effects
-still require the session's applicable rights and fresh scope eligibility;
-isolated selected non-main linked worktree effects do not require a persistent
-claim, while shared main and whole-tree Doctor remediation remain claim-gated.
-Retirement requires writable rights and an exact branch, registered-worktree,
-or metadata-prune operation; its adapter checks reachability, checkout state,
-and applicable live claim conflicts.
-Environment-mediated provider writes to one checkout are serialized by a
-kernel-scoped lock for the invocation and exposed with release evidence;
-separate worktrees can progress independently.
+See [native qualification](docs/native-bootstrap.md) and [the live CLI](docs/live-operational-convergence.md). The native CLI uses a granted, single-writer workspace. Authenticated Control may still select an older installed service. Its authority, claims and session records are separate.
 
 ## First contact
 
@@ -70,14 +38,7 @@ consumer identity. Read `configuration`, `workspace_root`, `work_intent`,
 `writable_repositories`, `readiness` and `continuation` before acting. A session
 ID or available executable does not grant effect permission.
 
-Standalone CLI entry uses the closest `.mncs/environment.json`. Protected Control
-entry prefers the owner-controlled `.mncs/project-environment.json` when present;
-these can intentionally select different providers and intent. To inspect the
-same project definition locally, with your own standalone session:
-
-```bash
-./scripts/mncs-env enter --definition .mncs/project-environment.json --consumer my-agent
-```
+Check the selected configuration before using any binding. This checkout no longer ships the standalone Python launcher. Historical examples below describe the compatibility service.
 
 The returned `actions` work from another directory. Start with the bounded
 `capability_summary` action; follow its pages and retrieve one binding's full
@@ -221,24 +182,14 @@ A durable continuation boundary. Another compatible consumer should be able to r
 
 ## Repository layout
 
-```text
-.
-├── AGENTS.md
-├── README.md
-├── docs/
-├── examples/
-│   ├── work-intent.md
-│   ├── development-environment/environment.json
-│   └── compiler-campaign/environment.json
-├── mncs_env/            # canonical implementation (stdlib-only Python)
-├── pressures/registry.json
-├── rfcs/
-├── scripts/mncs-env     # consumer entry point
-├── scripts/vertical_proof.py
-└── tests/
-```
+- `src/environment/` contains the current session, claim, workspace, readiness and lifecycle modules.
+- `native/mncs/environment/` provides structured application contracts.
+- `programs/` and `apps/` contain the CLI sources and descriptors.
+- `tests/native/` contains the native qualification suites.
 
-## Implementation status
+## Compatibility service history
+
+The remaining implementation notes refer to the earlier service. Inspect the selected installation before relying on any provider or command listed here.
 
 Sessions are Store-backed persistent objects: structured snapshots plus an
 append-only event log, so a different process or consumer resumes from
@@ -316,7 +267,7 @@ retargets that repository's providers. Its selection survives claim release;
 provider invocation refreshes stale selection before execution. Operation
 rights and live conflicts are still checked for each invocation.
 
-## Entering an environment
+## Entering an environment (historical Python service)
 
 The checked-in development definition selects Environment, Language,
 Compiler, Test, Store, Forge, Automation, Doc, Debug, and the read-only

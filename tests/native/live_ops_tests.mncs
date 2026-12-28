@@ -27,3 +27,25 @@ test session_checkpoint_and_authorization_invariants() -> (result: TestResult) {
 
     return from_assertion(equals_bool(true, sess_ok && chk_ok && ro_ok && mut_ok && mut_denied, 50001));
 }
+
+test reject_same_length_corruption() -> (result: TestResult) {
+    let session: [byte; up_to 64] = [69,83,48,49,58,88,67,84,73,86,69,58,48,48,48,49];
+    let checkpoint: [byte; up_to 64] = [69,67,48,49,58,88,88,88,88,58,48,48,48,48,48,49];
+    return from_assertion(equals_bool(true,
+        !ops.is_valid_session_bytes(session) && ops.parse_checkpoint_step(checkpoint) == 999, 50002));
+}
+
+test reject_alias_of_earlier_checkpoint() -> (result: TestResult) {
+    return from_assertion(equals_bool(true,
+        ops.parse_checkpoint_step(ops.checkpoint_payload(11)) == 999, 50003));
+}
+
+
+test require_test_verdict_and_nonempty_selection() -> (result: TestResult) {
+    // Previously any eleven stdout bytes plus a zero exit were enough.
+    let noise: [byte; up_to 1024] = [104, 101, 108, 108, 111, 32, 119, 111, 114, 108, 100];
+    let empty: [byte; up_to 1024] = [110, 97, 116, 105, 118, 101, 32, 109, 110, 99, 115, 45, 116, 101, 115, 116, 58, 32, 80, 65, 83, 83, 10, 115, 101, 108, 101, 99, 116, 105, 111, 110, 58, 32, 123, 34, 97, 118, 97, 105, 108, 97, 98, 108, 101, 95, 116, 101, 115, 116, 95, 99, 111, 117, 110, 116, 34, 58, 48, 125];
+    let pass: [byte; up_to 1024] = [110, 97, 116, 105, 118, 101, 32, 109, 110, 99, 115, 45, 116, 101, 115, 116, 58, 32, 80, 65, 83, 83, 10, 115, 101, 108, 101, 99, 116, 105, 111, 110, 58, 32, 123, 34, 97, 118, 97, 105, 108, 97, 98, 108, 101, 95, 116, 101, 115, 116, 95, 99, 111, 117, 110, 116, 34, 58, 49, 125];
+    return from_assertion(equals_bool(true, !ops.has_passing_selection(noise)
+        && !ops.has_passing_selection(empty) && ops.has_passing_selection(pass), 50004));
+}
