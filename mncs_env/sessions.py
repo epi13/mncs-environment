@@ -7977,23 +7977,19 @@ class Session:
         for (repository, relative), checkout in sorted(candidates.items()):
             if not checkout.is_dir():
                 continue
-            facts = workspace_module.inspect_repo(checkout, _refresh=True)
-            if facts is None or facts.head is None or facts.git_error:
+            observed_checkout = workspace_module.campaign_checkout(checkout)
+            if observed_checkout is None:
                 continue
-            common = workspace_module._git(
-                checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"
-            )
+            common, head, branch, dirty_count = observed_checkout
             remote = workspace_module._git(checkout, "config", "--get", "remote.origin.url")
             common_relative = None
             common_material: dict[str, Any] = {"repository": repository}
-            if common is not None and common.returncode == 0:
-                common_path = Path(common.stdout.strip()).resolve()
-                try:
-                    common_relative = common_path.relative_to(root).as_posix()
-                except ValueError:
-                    pass
-                if common_relative is not None:
-                    common_material["common_directory"] = common_relative
+            try:
+                common_relative = Path(common).resolve().relative_to(root).as_posix()
+            except ValueError:
+                pass
+            if common_relative is not None:
+                common_material["common_directory"] = common_relative
             if remote is not None and remote.returncode == 0 and remote.stdout.strip():
                 # Hash the URL before persistence so remote credentials cannot
                 # leak into the campaign capsule.
@@ -8009,10 +8005,10 @@ class Session:
                 }),
                 "git_common_directory_relative": common_relative,
                 "git_common_directory_identity": common_identity,
-                "branch": facts.branch,
-                "head": facts.head,
-                "clean": not facts.dirty,
-                "dirty_entry_count": len(facts.dirty_files),
+                "branch": branch,
+                "head": head,
+                "clean": not dirty_count,
+                "dirty_entry_count": dirty_count,
                 "observation": "current",
             })
 

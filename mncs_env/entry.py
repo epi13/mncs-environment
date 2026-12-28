@@ -1732,6 +1732,45 @@ def _validate_campaign_identity(store, *, campaign_id: str,
     )
 
 
+def _compact_checkout_summary(snapshot: dict, context: dict) -> None:
+    """Trim repeated selected-repository rows only in fresh, crowded entry replies."""
+    continuation = context.get("continuation") or {}
+    selected = snapshot.get("selected_checkouts") or {}
+    if (not selected or not context.get("projects_truncated")
+            or continuation.get("claim_ids") or not context.get("actions", {}).get("workspace")):
+        return
+    projects = context.get("projects", [])
+    paths = {name: row.get("path") or row.get("observed_path")
+             for name, row in selected.items() if isinstance(row, dict)}
+    visible = {(row.get("repository"), row.get("path")) for row in projects}
+    if not paths or any(not path or (name, path) not in visible for name, path in paths.items()):
+        return
+    refs = (snapshot.get("campaign") or {}).get("repository_refs", [])
+    identities = {(name, row.get("checkout_identity")) for name, row in selected.items()
+                  if isinstance(row, dict) and row.get("checkout_identity")}
+    matches = [row for row in refs if isinstance(row, dict)
+               and (row.get("repository"), row.get("checkout_identity")) in identities
+               and row.get("observation") == "current"]
+    if (len(matches) != len(selected) or len(matches) > 16
+            or {row["repository"] for row in matches} != set(selected)):
+        return
+    # The first project for a selected checkout has its authoritative facts.
+    kept = []
+    for row in projects:
+        name = row.get("repository")
+        if name not in selected or (name in paths and paths[name] == row.get("path")):
+            kept.append(row)
+            paths.pop(name, None)
+    context["projects"] = kept
+    other = [row for row in refs if isinstance(row, dict) and (
+        row.get("repository") not in selected or row.get("observation") != "current")]
+    fields = ("repository", "observed_path", "checkout_identity",
+              "git_common_directory_identity", "branch", "head", "clean", "observation")
+    rows = [{key: row.get(key) for key in fields} for row in (matches + other)[:16]]
+    continuation["repositories"] = rows
+    continuation["repositories_omitted"] = len(refs) - len(rows)
+
+
 def enter(*, definition: dict, definition_path: Path | None, workspace_root: str,
           state_dir: Path, backend: str, consumer_id: str, consumer_kind: str,
           new_session: bool = False, campaign_id: str | None = None,
@@ -2429,6 +2468,8 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
                 upgraded=upgraded, lock_waited=lock_waited)
             remediation = blocks["doctor"]
             result = session.context()
+            if authenticated_principal_id is not None and not reused:
+                _compact_checkout_summary(session.snapshot, result)
             result["entry"] = {"reused": reused, "revalidation": remediation["revalidation"],
                                "operations": remediation["operations"]}
             ambient_service_execution = incremental.project_trace(

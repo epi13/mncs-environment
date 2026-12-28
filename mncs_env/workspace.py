@@ -791,6 +791,32 @@ def verify_registered_local_project(
     }
 
 
+def campaign_checkout(path: Path) -> tuple[str, str, str | None, int] | None:
+    """Observe one Git checkout without enumerating its sibling worktrees."""
+    marker = path / ".git"
+    if not marker.exists():
+        return None
+    revision = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir",
+                    "HEAD", "--symbolic-full-name", "HEAD")
+    if revision is None or revision.returncode != 0:
+        return None
+    fields = revision.stdout.splitlines()
+    if len(fields) != 3:
+        return None
+    common, head, ref = fields
+    if (not Path(common).is_absolute() or len(head) not in (40, 64)
+            or any(ch not in "0123456789abcdef" for ch in head)
+            or not (ref == "HEAD" or ref.startswith("refs/heads/"))):
+        return None
+    status = _git(path, "status", "--porcelain=v1", "-uall")
+    if status is None or status.returncode != 0:
+        return None
+    lines = _filtered_porcelain_names(
+        [line for line in status.stdout.splitlines() if line.strip()])
+    branch = None if ref == "HEAD" else ref.removeprefix("refs/heads/")
+    return common, head, branch, min(len(lines), MAX_PORCELAIN_LINES)
+
+
 def _porcelain(
     repo: Path,
     *,

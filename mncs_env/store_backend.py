@@ -685,9 +685,14 @@ class StoreBackend:
         # must not eagerly re-verify every unrelated payload. Each
         # publication validates its generation and bindings, reads verify
         # selected objects, and a complete scrub stays explicit via verify().
+        companion = getattr(owner, "open_writable_companion", None)
+        proven = None
         try:
-            self._store = EmbeddedStore(self.path, session=owner.session,
-                                        verify_on_open=False)
+            if callable(companion):
+                writer, proven = companion()
+            else:
+                writer = EmbeddedStore(self.path, session=owner.session,
+                                       verify_on_open=False)
         except OSError as error:
             if error.errno == errno.EROFS:
                 raise StoreUnavailable(
@@ -695,8 +700,19 @@ class StoreBackend:
                     code="direct-filesystem-read-only",
                 ) from error
             raise
-        self._promotion_owner = owner
-        self._clear_binding_directory()
+        # Store alone can attest that recovery and full binding revalidation
+        # preserved this generation. Never carry over claim or event payloads.
+        with self._cache_lock():
+            directory = None
+            if (type(proven) is int and proven >= 0
+                    and getattr(self, "_binding_cache_store", None) is owner):
+                directory = self._binding_directories.get(proven)
+            self._promotion_owner = owner
+            self._store = writer
+            self._clear_binding_directory()
+            if directory is not None:
+                self._binding_cache_store = writer
+                self._binding_directories[proven] = directory
 
     # -- low-level put with CAS retry ------------------------------------
 
