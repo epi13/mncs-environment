@@ -218,6 +218,29 @@ jobs:
           path: deps/test
           persist-credentials: false
       - run: cargo build --locked --manifest-path deps/language/Cargo.toml -p mncs-cli
+      - name: Reject short pressure argument lists before reading snapshots
+        run: |
+          set -euo pipefail
+          cli="$PWD/deps/language/target/debug/mncs"
+          root=$(mktemp -d)
+          mkdir -p "$root/env/native-applications" "$root/env/src/environment"
+          cp native-applications/pressure-sync.json "$root/env/native-applications/"
+          cp src/environment/pressure_sync.mncs "$root/env/src/environment/"
+          ln -s "$PWD/deps/stdlib" "$root/mncs-stdlib"
+          cd "$root/env"
+          reject() {
+            local code=0
+            "$cli" run-app native-applications/pressure-sync.json --grant-structured snapshot -- "$@" >out 2>err || code=$?
+            test "$code" = 2
+            test "$(cat err)" = args
+            test ! -s out
+          }
+          reject
+          reject inventory.json
+          reject inventory.json commons.json
+          reject inventory.json commons.json inventory.json
+          reject inventory.json commons.json output.json extra
+          test ! -e output.json
       - name: Run all native suites and cold Atlas entry
         run: |
           set -euo pipefail

@@ -71,12 +71,14 @@ fn run(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     effect structured_read authorized_by snapshot
     effect structured_write authorized_by snapshot
 {
-    if !app.context_is_bounded(ctx) || ctx.argv_count != 3
-        || ctx.argv[0] == ctx.argv[2] || ctx.argv[1] == ctx.argv[2] {
+    // Boolean operands are eager. Establish the actual length before indexing.
+    let argv: [[byte; up_to 1024]; up_to 256] = ctx.argv;
+    if argv.len != 3 { return app.failure([97,114,103,115], 2); }
+    if !app.context_is_bounded(ctx) || argv[0] == argv[2] || argv[1] == argv[2] {
         return app.failure([97,114,103,115], 2);
     }
-    let inv: Inventory = structured_read(ctx.argv[0], [109,110,99,115,46,112,114,101,115,115,117,114,101,115,47,49]);
-    let a: Authority = structured_read(ctx.argv[1], [109,110,99,115,46,99,111,109,109,111,110,115,47,49]);
+    let inv: Inventory = structured_read(argv[0], [109,110,99,115,46,112,114,101,115,115,117,114,101,115,47,49]);
+    let a: Authority = structured_read(argv[1], [109,110,99,115,46,99,111,109,109,111,110,115,47,49]);
     if inv.sources.len == 0 || a.revision.len != 40 || !hex.is_valid_hex(a.revision) {
         return app.failure([105,110,118,97,108,105,100], 3);
     }
@@ -94,7 +96,7 @@ fn run(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         next plan = Plan { ..plan, decisions: replace(plan.decisions, i, d),
             current: plan.current + select(d == 0, 1, 0) };
     }
-    if structured_write(ctx.argv[2], schema, plan) == 0 {
+    if structured_write(argv[2], schema, plan) == 0 {
         return app.failure([119,114,105,116,101], 4);
     }
     if plan.current != inv.sources.len { return app.failure([112,101,110,100,105,110,103], 5); }

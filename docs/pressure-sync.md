@@ -10,6 +10,9 @@ output files and a sibling Stdlib checkout.
   inventory.json commons.json plan.json
 ```
 
+Supply exactly three paths. Short or extra argument lists and a destination
+identical to either input return exit 2 with `args` before snapshot access.
+
 The inventory has schema_version `mncs.pressures/1` and a nonempty
 `sources` array of up to 128 entries. Each source carries `repository`,
 `path`, `identity`, a 40-digit Git `revision` and a 64-digit `sha256`.
