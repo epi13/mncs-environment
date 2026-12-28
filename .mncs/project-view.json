@@ -8,8 +8,8 @@
           "--root",
           "."
         ],
-        "kind": "executable",
-        "path": "scripts/mncs-env"
+        "kind": "binary",
+        "name": "mncs-env"
       },
       "kind": "read-only-workspace-discovery",
       "stability": "experimental",
@@ -20,10 +20,6 @@
       "effects": [
         "read"
       ],
-      "fingerprint_sources": [
-        "mncs_env/cli.py",
-        "mncs_env/workspace.py"
-      ],
       "invocation": {
         "fixed_argv": [
           "workspace",
@@ -31,8 +27,8 @@
           ".",
           "--summary"
         ],
-        "kind": "executable",
-        "path": "scripts/mncs-env"
+        "kind": "binary",
+        "name": "mncs-env"
       },
       "kind": "read-only-workspace-readiness",
       "stability": "experimental",
@@ -49,8 +45,8 @@
           "projections",
           "{session_id}"
         ],
-        "kind": "executable",
-        "path": "scripts/mncs-env"
+        "kind": "binary",
+        "name": "mncs-env"
       },
       "kind": "semantic-projection-lifecycle-and-interpretation",
       "output_scope": "explicit projection declarations; canonical subjects; Store provenance; native reconciliation",
@@ -62,23 +58,14 @@
       "effects": [
         "read"
       ],
-      "fingerprint_sources": [
-        "mncs_env/cli.py",
-        "mncs_env/projections.py",
-        "mncs_env/evidence_store.py",
-        "mncs_env/session_store.py",
-        "mncs_env/store_backend.py",
-        "mncs_env/rpc_client.py",
-        "scripts/mncs-env"
-      ],
       "invocation": {
         "fixed_argv": [
           "projections",
           "--evidence",
           "{session_id}"
         ],
-        "kind": "executable",
-        "path": "scripts/mncs-env"
+        "kind": "binary",
+        "name": "mncs-env"
       },
       "kind": "read-only-projection-evidence-inspection",
       "output_limit_bytes": 131072,
@@ -92,14 +79,6 @@
         "read"
       ],
       "fingerprint_sources": [
-        "mncs_env/cli.py",
-        "mncs_env/capabilities.py",
-        "mncs_env/capability_intelligence.py",
-        "mncs_env/sessions.py",
-        "mncs_env/session_store.py",
-        "mncs_env/store_backend.py",
-        "scripts/mncs-env",
-        "mncs_env/demand.py",
         "native-applications/demand-correlation.json",
         "native/mncs/environment/demand_correlation_v1.mncs"
       ],
@@ -108,8 +87,8 @@
           "campaign-state",
           "{session_id}"
         ],
-        "kind": "executable",
-        "path": "scripts/mncs-env"
+        "kind": "binary",
+        "name": "mncs-env"
       },
       "kind": "read-only-campaign-state-and-environmental-capability-intelligence",
       "output_limit_bytes": 131072,
@@ -239,7 +218,7 @@
   "purpose": "mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration.",
   "repository": "mncs-environment",
   "schema_version": "mncs.project-view/1",
-  "source_identity": "sha256:cce65578dceb0d41937ee4ebcebac3db198e52527ebf58ba62056bf8af8b58b8",
+  "source_identity": "sha256:69c56811b5aa09dc9c3cb888fc16598b282fe24565ac9eb76990a5ea20fb286c",
   "structure": {
     "layout": "mncs.repository-layout/1",
     "surfaces": [

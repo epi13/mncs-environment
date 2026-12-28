@@ -54,3 +54,24 @@ reacquisition. Expired slots can be reused with an incremented generation.
 A transfer that would split overlapping exclusive scopes is refused.
 This table is the native decision model. The installed Control service
 continues to own its live claims.
+
+## Authenticated bindings and evidence
+
+The five session and workspace contracts use the installed `mncs-env`
+console entry point on the Control service PATH. Keep its revision aligned
+with the verified operational source selected by Control. A source-only
+checkout has no launcher. Without an installation these contracts remain
+unavailable. The native single-writer CLI is not a session authority.
+
+Check the selected source with Control's `environment-source status`.
+Verify that the resolved executable belongs to that checkout before invoking
+it. Query workspace readiness and require a complete scan. For session
+operations use the authenticated Environment interface with an exact session.
+The PATH lookup indicates substrate availability only.
+
+Registered test commands request the bounded native Test text report.
+Require provider exit zero, an untruncated PASS and nonempty complete selection.
+The independent command in the overview requests full JSON for artifact
+digests, fallback checks and diagnostic evidence. Redirect large reports to
+an evidence file before returning a summary. Use a sibling proposal checkout
+for test execution so relative library roots identify the same dependencies.

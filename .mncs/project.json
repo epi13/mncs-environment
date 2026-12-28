@@ -1,7 +1,7 @@
 {
   "schema_version": "mncs-family.repository-manifest/v0alpha1",
   "repository": "mncs-environment",
-  "revision": 13,
+  "revision": 14,
   "manifest_location": "in-repository",
   "authority": {
     "note": "mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration."
@@ -13,8 +13,8 @@
         "version": "1",
         "kind": "read-only-workspace-discovery",
         "invocation": {
-          "kind": "executable",
-          "path": "scripts/mncs-env",
+          "kind": "binary",
+          "name": "mncs-env",
           "fixed_argv": [
             "workspace",
             "--root",
@@ -30,13 +30,9 @@
         "effects": [
           "read"
         ],
-        "fingerprint_sources": [
-          "mncs_env/cli.py",
-          "mncs_env/workspace.py"
-        ],
         "invocation": {
-          "kind": "executable",
-          "path": "scripts/mncs-env",
+          "kind": "binary",
+          "name": "mncs-env",
           "fixed_argv": [
             "workspace",
             "--root",
@@ -55,8 +51,8 @@
           "write"
         ],
         "invocation": {
-          "kind": "executable",
-          "path": "scripts/mncs-env",
+          "kind": "binary",
+          "name": "mncs-env",
           "fixed_argv": [
             "projections",
             "{session_id}"
@@ -72,18 +68,9 @@
         "effects": [
           "read"
         ],
-        "fingerprint_sources": [
-          "mncs_env/cli.py",
-          "mncs_env/projections.py",
-          "mncs_env/evidence_store.py",
-          "mncs_env/session_store.py",
-          "mncs_env/store_backend.py",
-          "mncs_env/rpc_client.py",
-          "scripts/mncs-env"
-        ],
         "invocation": {
-          "kind": "executable",
-          "path": "scripts/mncs-env",
+          "kind": "binary",
+          "name": "mncs-env",
           "fixed_argv": [
             "projections",
             "--evidence",
@@ -103,20 +90,12 @@
         ],
         "output_limit_bytes": 131072,
         "fingerprint_sources": [
-          "mncs_env/cli.py",
-          "mncs_env/capabilities.py",
-          "mncs_env/capability_intelligence.py",
-          "mncs_env/sessions.py",
-          "mncs_env/session_store.py",
-          "mncs_env/store_backend.py",
-          "scripts/mncs-env",
-          "mncs_env/demand.py",
           "native-applications/demand-correlation.json",
           "native/mncs/environment/demand_correlation_v1.mncs"
         ],
         "invocation": {
-          "kind": "executable",
-          "path": "scripts/mncs-env",
+          "kind": "binary",
+          "name": "mncs-env",
           "fixed_argv": [
             "campaign-state",
             "{session_id}"
@@ -263,7 +242,7 @@
             "--step-budget",
             "20000000",
             "--format",
-            "json"
+            "text"
           ],
           "timeout_seconds": 300
         }
@@ -287,7 +266,7 @@
             "--step-budget",
             "20000000",
             "--format",
-            "json"
+            "text"
           ],
           "timeout_seconds": 300
         }
@@ -310,7 +289,7 @@
             "--step-budget",
             "20000000",
             "--format",
-            "json"
+            "text"
           ],
           "timeout_seconds": 300
         }
@@ -335,7 +314,7 @@
             "--step-budget",
             "20000000",
             "--format",
-            "json"
+            "text"
           ],
           "timeout_seconds": 300
         }
@@ -358,7 +337,7 @@
             "--step-budget",
             "20000000",
             "--format",
-            "json"
+            "text"
           ],
           "timeout_seconds": 300
         }
@@ -386,7 +365,7 @@
             "--step-budget",
             "20000000",
             "--format",
-            "json"
+            "text"
           ],
           "timeout_seconds": 300
         }
@@ -417,7 +396,7 @@
             "--step-budget",
             "20000000",
             "--format",
-            "json"
+            "text"
           ],
           "timeout_seconds": 300
         }
