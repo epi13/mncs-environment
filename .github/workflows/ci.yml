@@ -281,7 +281,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: 03b7790290c0a9bb39384fbf1b4845a1e4ca02bf
+          ref: 5b36b35861d895ecca14325f9766be6bf081c4f7
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -289,6 +289,6 @@ jobs:
       - run: python -m pip install 'pytest>=8,<10'
       - name: Check cross-campaign selection and exact-generation updates
         run: |
-          python -m pytest -q tests/test_selection.py \
+          python -m pytest -q tests/test_native_process_runtime.py tests/test_selection.py \
             tests/test_store_session_lookup.py::test_successive_local_binding_extensions_match_canonical_rebuilds \
             tests/test_store_session_lookup.py::test_only_proven_single_commits_extend_same_handle_directory
