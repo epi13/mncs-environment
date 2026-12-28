@@ -26,8 +26,8 @@ test claims_preflight_cas_transfer_and_retirement() -> (result: TestResult) {
     let pre_exp_wt: claims.PreflightDecision = claims.preflight_effect(acq.table, 1, 10, 2, 200, true, false, 25000);
 
     // 6. CAS transfer to session 200 succeeds with gen=1, fails with stale gen=1
-    let tr_ok: claims.AcquireResult = claims.transfer_claim(acq.table, acq.claim_idx, 1, 200, 30000);
-    let tr_stale: claims.AcquireResult = claims.transfer_claim(tr_ok.table, acq.claim_idx, 1, 300, 40000);
+    let tr_ok: claims.AcquireResult = claims.transfer_claim(acq.table, acq.claim_idx, 1, 200, 30000, 100, now);
+    let tr_stale: claims.AcquireResult = claims.transfer_claim(tr_ok.table, acq.claim_idx, 1, 300, 40000, 200, now);
 
     // 7. Worktree retirement: clean merged Git worktree ok; dirty or non-Git refused (code 5)
     let ret_ok: claims.PreflightDecision = claims.preflight_retire(empty, 1, 20, 100, true, true, true, true, now);
@@ -45,4 +45,43 @@ test claims_preflight_cas_transfer_and_retirement() -> (result: TestResult) {
             && !ret_nongit.admitted && ret_nongit.reason_code == 5,
         50101
     ));
+}
+
+test scope_order_and_independent_writers() -> (result: TestResult) {
+    let a: claims.AcquireResult = claims.acquire_claim(claims.claim_table_empty(), 1, 10, 2, true, 100, 50, 10);
+    let b: claims.AcquireResult = claims.acquire_claim(a.table, 1, 20, 2, true, 200, 50, 10);
+    let other: claims.AcquireResult = claims.acquire_claim(b.table, 2, 20, 1, true, 300, 50, 10);
+    let broad: claims.AcquireResult = claims.acquire_claim(other.table, 1, 30, 1, true, 300, 50, 10);
+    let first: claims.AcquireResult = claims.acquire_claim(claims.claim_table_empty(), 1, 30, 1, true, 300, 50, 10);
+    let narrow: claims.AcquireResult = claims.acquire_claim(first.table, 1, 10, 2, true, 100, 50, 10);
+    return from_assertion(equals_bool(true, a.ok && b.ok && other.ok && first.ok
+        && !broad.ok && broad.conflict_idx == 0 && !narrow.ok, 50102));
+}
+
+test expiry_reuse_preserves_generation_fence() -> (result: TestResult) {
+    let a: claims.AcquireResult = claims.acquire_claim(claims.claim_table_empty(), 1, 10, 2, true, 100, 50, 10);
+    let expired: claims.AcquireResult = claims.acquire_claim(a.table, 1, 10, 2, true, 200, 50, 50);
+    let b: claims.AcquireResult = claims.acquire_claim(a.table, 1, 10, 2, true, 200, 80, 50);
+    return from_assertion(equals_bool(true, !expired.ok && b.ok && b.table.count == 1
+        && b.claim_idx == 0 && b.table.entries[0].generation == 2
+        && b.table.entries[0].owner_session_hash == 200, 50103));
+}
+
+test handoff_requires_live_owner_and_fresh_generation() -> (result: TestResult) {
+    let a: claims.AcquireResult = claims.acquire_claim(claims.claim_table_empty(), 1, 10, 2, true, 100, 50, 10);
+    let wrong: claims.AcquireResult = claims.transfer_claim(a.table, 0, 1, 300, 80, 200, 30);
+    let late: claims.AcquireResult = claims.transfer_claim(a.table, 0, 1, 300, 80, 100, 50);
+    let b: claims.AcquireResult = claims.acquire_claim(a.table, 1, 10, 2, true, 100, 80, 50);
+    let delayed: claims.AcquireResult = claims.transfer_claim(b.table, 0, 1, 300, 90, 100, 51);
+    let fresh: claims.AcquireResult = claims.transfer_claim(b.table, 0, 2, 300, 90, 100, 51);
+    return from_assertion(equals_bool(true, !wrong.ok && !late.ok && !delayed.ok
+        && fresh.ok && fresh.table.entries[0].generation == 3, 50104));
+}
+
+test handoff_cannot_split_overlapping_scopes() -> (result: TestResult) {
+    let a: claims.AcquireResult = claims.acquire_claim(claims.claim_table_empty(), 1, 10, 2, true, 100, 50, 10);
+    let b: claims.AcquireResult = claims.acquire_claim(a.table, 1, 20, 1, true, 100, 50, 10);
+    let split: claims.AcquireResult = claims.transfer_claim(b.table, 1, 1, 200, 80, 100, 20);
+    return from_assertion(equals_bool(true, a.ok && b.ok && !split.ok
+        && split.conflict_idx == 0 && split.table.entries[1].owner_session_hash == 100, 50105));
 }

@@ -43,3 +43,14 @@ The ambience tests cover whole-packet and per-layer limits. Consumers must
 check valid before applying modes. An impossible budget requires a smaller
 input or a revised limit. Live verification accepts the trusted native Test
 text header only for a nonempty selection and requires receipt readback.
+
+### Claim handoff
+
+The native `transfer_claim` operation now takes the authenticated caller
+session hash and current wall-clock milliseconds after the new expiry.
+The caller must bind these from the authority and clock. Never accept either
+from an untrusted handoff payload. Refresh the slot and generation after
+reacquisition. Expired slots can be reused with an incremented generation.
+A transfer that would split overlapping exclusive scopes is refused.
+This table is the native decision model. The installed Control service
+continues to own its live claims.

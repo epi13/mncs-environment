@@ -99,6 +99,21 @@ fn caller_holds_live_claim(
     return held;
 }
 
+fn acquisition_conflict(table: ClaimTable, repo_hash: u64, checkout_hash: u64,
+    scope_kind: u64, exclusive: bool, owner_session_hash: u64, now_ms: i64,
+    skip: u64) -> (result: u64) {
+    // An incoming exclusive repository scope also intersects existing
+    // narrower leases, even when the requested checkout differs.
+    iterate i over table.entries carrying conflict: u64 = 16 {
+        let row: WorkspaceClaim = table.entries[i];
+        let broad: bool = scope_kind == 1 && exclusive && row.repo_hash == repo_hash
+            && row.owner_session_hash != owner_session_hash && claim_is_live(row, now_ms);
+        let blocked: bool = broad || claim_conflicts(row, repo_hash, checkout_hash, owner_session_hash, now_ms);
+        next conflict = select(i != skip && i < table.count && conflict == 16 && blocked, i, conflict);
+    }
+    return conflict;
+}
+
 // Acquire a claim if no foreign live conflict exists.
 record AcquireResult {
     ok: bool,
@@ -117,11 +132,23 @@ fn acquire_claim(
     expires_at_ms: i64,
     now_ms: i64
 ) -> (result: AcquireResult) {
-    let conf: u64 = find_foreign_conflict(table, repo_hash, checkout_hash, owner_session_hash, now_ms);
-    if conf < 16 || table.count >= 16 {
-        return AcquireResult { ok: false, table: table, claim_idx: 16, conflict_idx: conf };
+    let denied: AcquireResult = AcquireResult { ok: false, table: table, claim_idx: 16, conflict_idx: 16 };
+    if expires_at_ms <= now_ms || scope_kind < 1 || scope_kind > 4 || table.count > 16 {
+        return denied;
     }
-    let idx: u64 = table.count;
+    let conflict: u64 = acquisition_conflict(table, repo_hash, checkout_hash, scope_kind,
+        exclusive, owner_session_hash, now_ms, 16);
+    if conflict < 16 { return AcquireResult { ..denied, conflict_idx: conflict }; }
+    // Keep occupied indices stable. Never let a delayed transfer from a
+    // previous occupant match the new lease at a recycled index.
+    iterate j over table.entries carrying idx: u64 = table.count {
+        let old: WorkspaceClaim = table.entries[j];
+        let reusable: bool = !claim_is_live(old, now_ms) && old.generation < 18446744073709551615;
+        next idx = select(j < idx && reusable, j, idx);
+    }
+    if idx >= 16 { return denied; }
+    let count: u64 = select(idx == table.count, table.count + 1, table.count);
+    let generation: u64 = select(idx == table.count, 0, table.entries[idx].generation) + 1;
     let c: WorkspaceClaim = WorkspaceClaim {
         active: true,
         repo_hash: repo_hash,
@@ -129,12 +156,12 @@ fn acquire_claim(
         scope_kind: scope_kind,
         exclusive: exclusive,
         owner_session_hash: owner_session_hash,
-        generation: 1,
+        generation: generation,
         expires_at_ms: expires_at_ms
     };
     return AcquireResult {
         ok: true,
-        table: ClaimTable { entries: replace(table.entries, idx, c), count: idx +% 1 },
+        table: ClaimTable { entries: replace(table.entries, idx, c), count: count },
         claim_idx: idx,
         conflict_idx: 16
     };
@@ -146,14 +173,24 @@ fn transfer_claim(
     claim_idx: u64,
     expected_generation: u64,
     new_owner_session_hash: u64,
-    new_expires_at_ms: i64
+    new_expires_at_ms: i64,
+    caller_session_hash: u64,
+    now_ms: i64
 ) -> (result: AcquireResult) {
-    if claim_idx >= table.count {
+    if claim_idx >= table.count || table.count > 16 || new_expires_at_ms <= now_ms {
         return AcquireResult { ok: false, table: table, claim_idx: 16, conflict_idx: 16 };
     }
     let c: WorkspaceClaim = table.entries[claim_idx];
-    if !c.active || c.generation != expected_generation {
+    if !claim_is_live(c, now_ms) || c.owner_session_hash != caller_session_hash
+        || c.generation != expected_generation || c.generation == 18446744073709551615 {
         return AcquireResult { ok: false, table: table, claim_idx: 16, conflict_idx: 16 };
+    }
+    // Two overlapping scopes held by one session may not be separated
+    // into conflicting owners by a handoff.
+    let conflict: u64 = acquisition_conflict(table, c.repo_hash, c.checkout_hash,
+        c.scope_kind, c.exclusive, new_owner_session_hash, now_ms, claim_idx);
+    if conflict < 16 {
+        return AcquireResult { ok: false, table: table, claim_idx: 16, conflict_idx: conflict };
     }
     let updated: WorkspaceClaim = WorkspaceClaim {
         ..c,
