@@ -199,3 +199,47 @@ def test_campaign_routing_rechecks_updates_and_rebuilds_missing_keys():
     row.pop('identity')
     row['identity'] = selection.digest_hex(row, length=64)
     assert selection.campaign_sessions(store, 'B') == ['a']
+
+
+def test_read_only_candidates_include_changed_new_and_all_matching_heads():
+    store = Store()
+    for sid, campaign, lifecycle in [
+        ('a', 'chosen', 'active'), ('b', 'other', 'active'),
+        ('c', 'chosen', 'completed'), ('d', 'chosen', 'active'),
+        ('e', 'irrelevant', 'active'), ('f', 'chosen', 'failed'),
+    ]:
+        store.add_snapshot(sid, {'campaign': {'identity': campaign}, 'lifecycle': lifecycle})
+    assert selection.campaign_sessions(store, 'chosen') == ['a', 'd']
+    before = store.writes
+    store.add_snapshot('b', {'campaign': {'identity': 'chosen'}})
+    store.add_snapshot('g', {'campaign': {'identity': 'unknown'}})
+    store.reads.clear()
+    heads = selection._heads(store)
+    assert selection.read_only_campaign_candidates(store, heads, 'chosen') == ['a', 'b', 'd', 'g']
+    assert selection.read_only_campaign_candidates(store, heads, 'absent') == ['b', 'g']
+    assert not store.reads and store.writes == before
+
+
+def test_read_only_invalid_projection_never_excludes_candidates():
+    store = Store()
+    heads = selection._heads(store)
+    candidates = selection.read_only_campaign_candidates
+    assert candidates(store, heads, 'id') is None
+    selection.campaign_sessions(store, 'id')
+    row = store.row[1]['selection']
+    row['matches'] = []
+    assert candidates(store, heads, 'id') is None
+    row['identity'] = selection.digest_hex({k: v for k, v in row.items() if k != 'identity'}, length=64)
+    assert candidates(store, heads, 'id') is None
+    store.read_projection_row = lambda _: (_ for _ in ()).throw(OSError('unavailable'))
+    assert candidates(store, heads, 'id') is None
+
+
+def test_read_only_rejects_future_and_missing_head_lineage():
+    store = Store()
+    selection.campaign_sessions(store, 'id')
+    heads = selection._heads(store)
+    assert selection.read_only_campaign_candidates(store, {}, 'id') is None
+    assert selection.read_only_campaign_candidates(store, dict(heads, a=0), 'id') is None
+    store.generation = lambda: 0
+    assert selection.read_only_campaign_candidates(store, heads, 'id') is None

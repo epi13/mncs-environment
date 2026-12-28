@@ -63,6 +63,46 @@ def _valid_cache(cached, selector):
     )
 
 
+def _campaign_keys_valid(cached):
+    keys = cached.get('campaign_keys')
+    return (isinstance(keys, dict) and set(keys) == set(cached['matches'])
+            and all(isinstance(key, str) and len(key) == 64
+                    and all(c in '0123456789abcdef' for c in key)
+                    for key in keys.values()))
+
+
+def read_only_campaign_candidates(store, heads, campaign_id):
+    """Narrow a verified inventory without publishing or granting authority.
+
+    Only unchanged immutable heads can be excluded. The caller must still
+    check each candidate's current snapshot, principal, claims and checkout.
+    None means use the complete inventory.
+    """
+    if (not isinstance(campaign_id, str) or not campaign_id
+            or not isinstance(heads, dict) or len(heads) > MAX_SESSIONS):
+        return None
+    selector = {'live_campaigns': 'by-identity/1'}
+    identity = 'entry:index/' + digest_hex(selector, length=64)
+    try:
+        cached = projection_store.read_row(store, identity).get('selection')
+        if not _valid_cache(cached, selector) or not _campaign_keys_valid(cached):
+            return None
+        generation = store.generation()
+        if (type(generation) is not int or cached['generation'] is None
+                or cached['generation'] > generation):
+            return None
+    except (projection_store.SharedStoreUnavailable, AttributeError, OSError, TypeError, ValueError):
+        return None
+    old = cached['heads']
+    if (any(not isinstance(sid, str) or type(rev) is not int or rev < 0
+            for sid, rev in heads.items())
+            or any(heads.get(sid, -1) < rev for sid, rev in old.items())):
+        return None
+    key = digest_hex(campaign_id, length=64)
+    return sorted(sid for sid, rev in heads.items()
+                  if old.get(sid) != rev or cached['campaign_keys'].get(sid) == key)
+
+
 def campaign_sessions(store, campaign_id, *, refine=None):
     """Reuse one live set. Recheck campaign and caller constraints on every read."""
     return select(
@@ -93,11 +133,7 @@ def select(store, selector, matches, *, refine=None, attempt=0, campaign_key=Non
     if valid and campaign_key is not None:
         # This projection contains only revision-bound routing hints. The
         # selected snapshot must still pass the exact caller predicate.
-        keys = cached.get('campaign_keys')
-        valid = (isinstance(keys, dict) and set(keys) == set(cached['matches'])
-                 and all(isinstance(key, str) and len(key) == 64
-                         and all(c in '0123456789abcdef' for c in key)
-                         for key in keys.values()))
+        valid = _campaign_keys_valid(cached)
 
     generation_at = getattr(store, 'generation', None)
     delta_at = getattr(store, 'domain_bindings_since', None)
