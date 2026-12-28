@@ -90,7 +90,8 @@ def test_authenticated_admission_precedes_lock_but_state_never_does(tmp_path, mo
             events.append("close")
 
     @contextmanager
-    def lock(*args):
+    def lock(*args, wait_seconds):
+        assert wait_seconds == entry.AUTHENTICATED_ENTRY_WAIT_SECONDS
         events.append("lock")
         try:
             yield {}

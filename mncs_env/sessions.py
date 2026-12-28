@@ -12358,6 +12358,15 @@ class Session:
         actions["capability_summary"] = {"argv": [*prefix, "capabilities", self.session_id, "--summary"]}
         actions["workspace"] = {"argv": [*prefix, "inspect", self.session_id, "--section=workspace", "--compact"]}
         actions["claims"] = {"argv": [*prefix, "claims", self.session_id]}
+        # Existing clients can retain an older tools/list response. Supply a
+        # typed example in the session context, never an executable command.
+        if (self.snapshot.get("authenticated_principal_id")
+                and self.snapshot.get("lifecycle") == "active"):
+            actions["complete"] = {
+                "operation": "complete",
+                "arguments": {"session_id": self.session_id, "outcome": "completed"},
+                "optional": ["summary"],
+            }
         actions["capabilities"]["binding_detail"] = {
             "append_argv": ["--capability"], "required_argument": "capability or binding ID",
         }

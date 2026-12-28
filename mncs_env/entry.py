@@ -44,6 +44,9 @@ class EntryError(ValueError):
 
 #: Total budget for waiting on a concurrent entry/reconciliation.
 ENTRY_LOCK_WAIT_SECONDS = 15.0
+# Authenticated Store admission can queue behind two cold publishers.
+# Bound this separately from reconciliation, debug and explicit lock waits.
+AUTHENTICATED_ENTRY_WAIT_SECONDS = 60.0
 #: Poll interval while waiting for the entry lock.
 ENTRY_LOCK_POLL_SECONDS = 0.05
 
@@ -203,6 +206,7 @@ def entry_lock(state_dir: Path | str, backend: str, *, wait_seconds: float = ENT
         ) from error
     with handle:
         started = time.monotonic()
+        delay = ENTRY_LOCK_POLL_SECONDS
         while True:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -216,7 +220,9 @@ def entry_lock(state_dir: Path | str, backend: str, *, wait_seconds: float = ENT
                                      wait_budget_seconds=wait_seconds,
                                      publication_completed=False,
                                      next="retry the same command") from error
-                time.sleep(min(ENTRY_LOCK_POLL_SECONDS, wait_seconds - waited))
+                time.sleep(min(delay, wait_seconds - waited))
+                if wait_seconds > ENTRY_LOCK_WAIT_SECONDS:
+                    delay = min(0.25, delay * 2)
         try:
             yield {"waited_seconds": time.monotonic() - started}
         finally:
@@ -1881,7 +1887,10 @@ def enter(*, definition: dict, definition_path: Path | None, workspace_root: str
         binding = _selected_store_binding(root, definition)
     preparing_at = time.monotonic()
     admission = prepare_store_runtime(state_dir, *binding) if binding is not None else nullcontext()
-    with admission as prepared, entry_lock(state_dir, backend) as lock:
+    waiting = (AUTHENTICATED_ENTRY_WAIT_SECONDS
+               if backend == "store" and authenticated_principal_id is not None
+               else ENTRY_LOCK_WAIT_SECONDS)
+    with admission as prepared, entry_lock(state_dir, backend, wait_seconds=waiting) as lock:
         acquired_at = time.monotonic()
         lock_waited = float(lock.get("waited_seconds", 0.0))
         session = None
