@@ -64,6 +64,18 @@ fn resolve(ctx: app.ApplicationContext) -> (result: platform.Selection)
         [45,67], choice.path, [114,101,118,45,112,97,114,115,101], [45,45,115,104,111,119,45,116,111,112,108,101,118,101,108], [45,45,112,97,116,104,45,102,111,114,109,97,116,61,97,98,115,111,108,117,116,101], [45,45,103,105,116,45,99,111,109,109,111,110,45,100,105,114], [72,69,65,68]
     ]);
     if !complete(observed) || !platform.verified(root, choice, observed.stdout) { return bad; }
+    // Require the manifest and every directly imported Platform module
+    // as tracked, non-executable regular files at the observed revision.
+    // ls-tree --format=%(objectmode) REV -- .mncs/project.json
+    // src/platform/{contract,fs_durable,process_live,provider}.mncs
+    let files: proc.ProcessResult = git_read(ctx, [
+        [45,67], choice.path, [108,115,45,116,114,101,101], [45,45,102,111,114,109,97,116,61,37,40,111,98,106,101,99,116,109,111,100,101,41], choice.revision, [45,45],
+        [46,109,110,99,115,47,112,114,111,106,101,99,116,46,106,115,111,110], [115,114,99,47,112,108,97,116,102,111,114,109,47,99,111,110,116,114,97,99,116,46,109,110,99,115], [115,114,99,47,112,108,97,116,102,111,114,109,47,102,115,95,100,117,114,97,98,108,101,46,109,110,99,115],
+        [115,114,99,47,112,108,97,116,102,111,114,109,47,112,114,111,99,101,115,115,95,108,105,118,101,46,109,110,99,115], [115,114,99,47,112,108,97,116,102,111,114,109,47,112,114,111,118,105,100,101,114,46,109,110,99,115]
+    ]);
+    if !complete(files) || files.stdout != [49,48,48,54,52,52,10,49,48,48,54,52,52,10,49,48,48,54,52,52,10,49,48,48,54,52,52,10,49,48,48,54,52,52,10] {
+        return bad;
+    }
     // Ignore unrelated work. Reject dirty Platform source or manifest, and
     // do not refresh the index of another owner's checkout.
     let state: proc.ProcessResult = git_read(ctx, [
