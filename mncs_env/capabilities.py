@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -1603,6 +1604,35 @@ def _address(entrypoint: Any, workspace: Path, language_bin: str) -> str | None:
     return resolve_executable([entrypoint.split()[0]])
 
 
+def _native_process_runtime(binding, *, base=Path("/run/user")):
+    """Supply the owner runtime only to declared Gen-10 process tests on Linux.
+
+    The Control CLI intentionally starts with a minimal environment. systemd
+    needs the owner's runtime directory to observe process completion. Never
+    infer it from caller arguments or copy bus addresses into the request.
+    """
+    if not sys.platform.startswith("linux") or "XDG_RUNTIME_DIR" in os.environ:
+        return None
+    fixed = binding.get("fixed_argv") or []
+    flags = fixed[:fixed.index("--")] if "--" in fixed else fixed
+    if ((binding.get("provenance") or {}).get("kind") != "manifest-test-command"
+            or Path(binding.get("address") or "").name != "mncs-gen10"
+            or fixed[:1] != ["run-app"] or "--grant-process" not in flags):
+        return None
+    uid = os.geteuid()
+    root = base / str(uid)
+    try:
+        info = root.lstat()
+        bus = (root / "bus").lstat()
+        if (stat.S_ISDIR(info.st_mode) and info.st_uid == uid
+                and stat.S_IMODE(info.st_mode) == 0o700
+                and stat.S_ISSOCK(bus.st_mode) and bus.st_uid == uid):
+            return str(root)
+    except OSError:
+        pass
+    return None
+
+
 def invoke(
     binding: dict[str, Any],
     argv: list[str],
@@ -1639,9 +1669,11 @@ def invoke(
     toolchain_address = binding.get("toolchain_address")
     toolchain_env = binding.get("toolchain_env")
     fixed_env = binding.get("fixed_env", {})
-    if fixed_env or (toolchain_address and toolchain_env) or env:
-        import os
+    runtime = _native_process_runtime(binding)
+    if fixed_env or (toolchain_address and toolchain_env) or env or runtime:
         child_env = dict(os.environ)
+        if runtime:
+            child_env["XDG_RUNTIME_DIR"] = runtime
         if fixed_env:
             child_env.update({str(key): str(value) for key, value in fixed_env.items()})
         if toolchain_address and toolchain_env:
