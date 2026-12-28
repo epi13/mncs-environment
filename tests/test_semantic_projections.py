@@ -577,3 +577,62 @@ def test_render_reports_truncation_distinctly(tmp_path):
                                                  tmp_path, 'a')
     assert data is None
     assert reason == 'semantic-render-truncated'
+
+
+@pytest.mark.parametrize('case', ['ok', 'stale', 'truncated', 'bad-base64', 'wrong-status',
+                                  'bool-status', 'refused', 'unbound', 'moved', 'bad-admit', 'wrong-schema', 'escape'])
+def test_region_envelope(tmp_path, case):
+    import base64
+    import hashlib
+    from types import SimpleNamespace
+
+    target = tmp_path / 'README.md'
+    target.write_bytes(b'original')
+    expected = 'generated Δ'.encode()
+    def invoke(capability, argv, **options):
+        assert '--result-envelope' in argv and '--expect-out' not in argv
+        assert options['output_limit_bytes'] == projections.RENDER_OUTPUT_LIMIT_BYTES
+        row = dict(admit=True, status=2, document_sha256=hashlib.sha256(b'original').hexdigest(),
+                   expected_base64=base64.b64encode(expected).decode())
+        if case == 'stale':
+            row['document_sha256'] = '0' * 64
+        if case == 'moved':
+            target.write_bytes(b'concurrent')
+        if case == 'refused':
+            row = dict(admit=False, status=1)
+        if case == 'wrong-status':
+            row['status'] = 1
+        if case == 'bool-status':
+            row['status'] = False
+        if case == 'bad-base64':
+            row['expected_base64'] += '!'
+        if case == 'bad-admit':
+            row['admit'] = 1
+        row['schema_version'] = 'wrong' if case == 'wrong-schema' else 'mncs.doc.region-admission/1'
+        return dict(status='ok', truncated=case == 'truncated', stdout=json.dumps(row))
+
+    session = SimpleNamespace(store=SimpleNamespace(state_dir=tmp_path), session_id='session',
+        _binding=lambda cap: None if case == 'unbound' else {'availability': {'status': 'available'}},
+        invoke=invoke)
+    source = dict(declaration(), id='test:region', schema_version=sources.SCHEMA,
+                  output_kind='region', provider_capability='mncs-doc:documentation-projection')
+    if case == 'escape':
+        source['output'] = '../README.md'
+    data, admission = projections.admit_region_bytes(session, source, tmp_path, b'body')
+    if case == 'ok':
+        assert data == expected and admission['admit'] is True
+    elif case == 'refused':
+        assert data is None and admission['admit'] is False and admission['status'] == 1
+    else:
+        assert data is None and admission is None
+    assert target.read_bytes() == (b'concurrent' if case == 'moved' else b'original')
+
+
+@pytest.mark.parametrize('disk,baseline,code,diverged', [
+    (b'current', 'old', projections.OUTPUT_MATCHES_FRESH, False),
+    (b'edited', 'old', projections.OUTPUT_DIVERGED, True),
+    (b'edited', 'old', projections.OUTPUT_MATCHES_LAST_RENDER, True),
+    (b'edited', 'old', projections.OUTPUT_MATCHES_FRESH, True),
+])
+def test_region_reconciliation_preserves_manual_edits(disk, baseline, code, diverged):
+    assert projections._region_diverged(baseline, 'new', code, disk, b'current') is diverged

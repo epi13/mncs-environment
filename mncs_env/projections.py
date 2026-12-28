@@ -19,6 +19,7 @@ Nothing here commits, stages, switches branches, or pushes.
 
 from __future__ import annotations
 
+import base64
 import contextvars
 import hashlib
 import json
@@ -1024,8 +1025,8 @@ def admit_region_bytes(session, declaration: dict[str, Any],
                        fresh: bytes) -> tuple[bytes | None, dict | None]:
     """Ask the document provider for admitted region bytes.
 
-    The provider classifies markers and admits natively, then writes
-    the full expected file to a session artifact path. Refused
+    The native provider returns a bounded envelope for semantic documents.
+    Older declarations use a session artifact path. Refused
     admissions return no bytes; the caller defers or escalates from
     the admission status. Read-only against repositories.
     """
@@ -1041,33 +1042,73 @@ def admit_region_bytes(session, declaration: dict[str, Any],
     body_path = directory / f"{tag}.body.bin"
     expect_path = directory / f"{tag}.expected.bin"
     try:
+        target = semantic_sources.confined(checkout, declaration["output"])
+        if body_path.is_symlink():
+            return None, None
         body_path.write_bytes(fresh)
-    except OSError:
+    except (OSError, ValueError):
         return None, None
-    argv = ["project-admit", "--document",
-           str(checkout / str(declaration["output"])),
+    argv = ["project-admit", "--document", str(target),
            "--sources", str(int(admit.get("sources", 1))),
            "--template-present",
            "1" if admit.get("template_present", True) else "0",
-           "--generated", str(body_path), "--expect-out", str(expect_path)]
+           "--generated", str(body_path)]
+    envelope = declaration.get("schema_version") == semantic_sources.SCHEMA
+    argv += ["--result-envelope"] if envelope else ["--expect-out", str(expect_path)]
     if admit.get("create_allowed", False):
         argv.append("--create")
     try:
-        result = session.invoke(capability, argv, timeout_seconds=120)
+        options = {"output_limit_bytes": RENDER_OUTPUT_LIMIT_BYTES} if envelope else {}
+        result = session.invoke(capability, argv, timeout_seconds=120, **options)
     except Exception:
         return None, None
-    if not isinstance(result, dict) or result.get("status") != "ok":
+    if (not isinstance(result, dict) or result.get("status") != "ok"
+            or result.get("truncated") or result.get("returncode", 0) != 0):
         return None, None
     try:
         admission = json.loads(result.get("stdout", ""))
-    except ValueError:
+    except (ValueError, TypeError):
         return None, None
+    if envelope:
+        if (not isinstance(admission, dict)
+                or admission.get("schema_version") != "mncs.doc.region-admission/1"
+                or type(admission.get("admit")) is not bool
+                or type(admission.get("status")) is not int
+                or admission["status"] not in (REGION_VALID, REGION_INVALID, REGION_MISSING)):
+            return None, None
+        if not admission["admit"]:
+            return None, admission
+        if (admission["status"] == REGION_INVALID
+                or (admission["status"] == REGION_MISSING and not admit.get("create_allowed"))):
+            return None, None
+        try:
+            target = semantic_sources.confined(checkout, declaration["output"])
+            identity = hashlib.sha256(target.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            identity = None
+        except (OSError, ValueError):
+            return None, None
+        encoded = admission.pop("expected_base64", None)
+        if ((identity is None and admission["status"] != REGION_MISSING)
+                or "document_sha256" not in admission or admission["document_sha256"] != identity
+                or not isinstance(encoded, str) or not encoded or len(encoded) > RENDER_OUTPUT_LIMIT_BYTES):
+            return None, None
+        try:
+            return base64.b64decode(encoded, validate=True), admission
+        except ValueError:
+            return None, None
     if not isinstance(admission, dict) or not admission.get("admit"):
         return None, admission if isinstance(admission, dict) else None
     try:
         return expect_path.read_bytes(), admission
     except OSError:
         return None, admission
+
+
+def _region_diverged(baseline, owned, code, preimage, expected):
+    """An already converged, provider-admitted document needs no replacement."""
+    return bool(baseline and owned != baseline and not (
+        code == OUTPUT_MATCHES_FRESH and expected is not None and preimage == expected))
 
 
 def _revalidate_for_commit(session, declaration: dict[str, Any],
@@ -1727,7 +1768,11 @@ def _reconcile_one(session, declaration: dict[str, Any],
             # First touch of mixed files requires an exact declared preimage;
             # later authored changes are free, projected changes are protected.
             bootstrap = declaration.get('bootstrap_digest')
-            if baseline and owned != baseline:
+            try:
+                current_bytes = (checkout / declaration["output"]).read_bytes()
+            except OSError:
+                current_bytes = None
+            if _region_diverged(baseline, owned, output_code, current_bytes, expected):
                 output_code, output_detail = OUTPUT_DIVERGED, 'manual-divergence'
             elif baseline and owned == baseline and output_code == OUTPUT_DIVERGED:
                 output_code, output_detail = OUTPUT_MATCHES_LAST_RENDER, 'authored-region-change'
@@ -1753,6 +1798,13 @@ def _reconcile_one(session, declaration: dict[str, Any],
         preimage = (checkout / str(declaration["output"])).read_bytes()
     except OSError:
         preimage = None
+    if target_kind == TARGET_REGION_IN_FILE and expected is not None:
+        # A provider result cannot authorize replacement of a later edit.
+        if ((output_code == OUTPUT_MATCHES_FRESH and preimage != expected)
+                or ("document_sha256" in admission and admission["document_sha256"] !=
+                    (hashlib.sha256(preimage).hexdigest() if preimage is not None else None))):
+            expected = None
+            output_code, output_detail = OUTPUT_UNKNOWN, "document-moved-after-admission"
     if output_code == OUTPUT_DIVERGED:
         prior_source = shared.get("source")
         prior_source = prior_source if isinstance(prior_source, dict) else {}
