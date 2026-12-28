@@ -434,7 +434,14 @@ class _BindingDirectory:
 
 def _extend_directory(base: _BindingDirectory, binding: tuple[bytes, bytes]) -> _BindingDirectory:
     """Copy only affected buckets after a confirmed single-object append."""
-    delta = _build_binding_directory(base.generation + 1, [binding])
+    return _extend_directory_batch(base, [binding])
+
+
+def _extend_directory_batch(
+    base: _BindingDirectory, bindings: list[tuple[bytes, bytes]],
+) -> _BindingDirectory:
+    """Index all additions at one generation without changing the old directory."""
+    delta = _build_binding_directory(base.generation + 1, bindings)
 
     def merge(index, additions, **order):
         if not additions:
@@ -756,6 +763,31 @@ class StoreBackend:
 
     # -- low-level put with CAS retry ------------------------------------
 
+    def _advance_batch_directory(self, store, generation, objects, result) -> None:
+        """Carry forward binding metadata only for an exact all-new batch CAS."""
+        _, _, codes = self._api
+        commits = getattr(result, "commits", None)
+        if (type(generation) is not int or not isinstance(commits, tuple)
+                or len(commits) != len(objects) or not commits):
+            return
+        for receipt in (result, *commits):
+            if (getattr(receipt, "code", None) != codes.COMMITTED
+                    or getattr(receipt, "expected_generation", None) != generation
+                    or getattr(receipt, "observed_generation", None) != generation
+                    or getattr(receipt, "generation", None) != generation + 1):
+                return
+        with self._cache_lock():
+            if self._store is not store or getattr(self, "_binding_cache_store", None) is not store:
+                return
+            cache = self._binding_directories
+            base = cache.get(generation)
+            if base is None or result.generation in cache:
+                return
+            bindings = [(item.domain_schema, item.domain_identity) for item in objects]
+            cache[result.generation] = _extend_directory_batch(base, bindings)
+            while len(cache) > _BINDING_DIRECTORY_MAX_GENERATIONS:
+                cache.popitem(last=False)
+
     def _put_immutable(
         self,
         *,
@@ -845,10 +877,9 @@ class StoreBackend:
             {"schema": SCHEMA_EVENT.decode(), "identity": identity.decode()},
             sort_keys=True,
         ).encode()
-        result = self._store.put_bound_objects(
-            [BoundObjectInput(SCHEMA_EVENT, identity, descriptor, payload)],
-            expected_generation=expected_generation,
-        )
+        store = self._store
+        objects = [BoundObjectInput(SCHEMA_EVENT, identity, descriptor, payload)]
+        result = store.put_bound_objects(objects, expected_generation=expected_generation)
         if result.code == StoreResultCode.STALE_GENERATION:
             raise _StaleGeneration(expected_generation, int(result.observed_generation))
         if result.code == StoreResultCode.IDENTITY_CONFLICT:
@@ -857,6 +888,7 @@ class StoreBackend:
             from mncs_store.errors import StoreError
 
             raise StoreError(result.code, "fenced Environment event publication failed")
+        self._advance_batch_directory(store, expected_generation, objects, result)
         return result
 
     def read_events(self, session_id: str) -> list[dict[str, Any]]:
@@ -1295,7 +1327,8 @@ class StoreBackend:
         ).encode()
         last_error: Exception | None = None
         for _ in range(MAX_CAS_RETRIES):
-            generation = self._store.current_generation
+            store = self._store
+            generation = store.current_generation
             missing_sections = [
                 (sec_ident, sec_bytes)
                 for sec_ident, sec_bytes in section_blobs.items()
@@ -1342,7 +1375,7 @@ class StoreBackend:
                 )
             )
             try:
-                result = self._store.put_bound_objects(
+                result = store.put_bound_objects(
                     batch, expected_generation=generation
                 )
             except OSError as error:
@@ -1370,6 +1403,7 @@ class StoreBackend:
                 raise StoreError(
                     result.code, "session snapshot publication failed"
                 )
+            self._advance_batch_directory(store, generation, batch, result)
             committed = getattr(self, "_committed_snapshot_sections", None)
             if not isinstance(committed, set):
                 committed = set()
@@ -1473,7 +1507,8 @@ class StoreBackend:
             ))
         self._ensure_writable()
         try:
-            result = self._store.put_bound_objects(
+            store = self._store
+            result = store.put_bound_objects(
                 objects, expected_generation=expected_generation
             )
         except OSError as error:
@@ -1488,6 +1523,7 @@ class StoreBackend:
             raise ClaimBatchConflict(
                 expected_generation, int(result.observed_generation)
             )
+        self._advance_batch_directory(store, expected_generation, objects, result)
         return result
 
     def _read_claims_for_identities(

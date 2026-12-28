@@ -736,3 +736,104 @@ def test_only_proven_single_commits_extend_same_handle_directory():
     backend._put_immutable(schema=SCHEMA_EVENT, identity=b'a:evt:0000000005', payload=b'{}')
     assert 'external' in backend._binding_directory_for(6).events
     assert writer.domain_bindings_at_calls == 2
+
+def test_verified_batches_advance_directory_without_rescanning(tmp_path, monkeypatch):
+    from mncs_env.store_backend import _build_binding_directory
+
+    store = open_store(tmp_path / "batch-directory", "store", defer_mutation=False)
+    try:
+        backend = store.backend
+        raw = backend._store
+        observe = raw.domain_bindings_at
+        scans = []
+
+        def counted(generation):
+            scans.append(generation)
+            return observe(generation)
+
+        monkeypatch.setattr(raw, "domain_bindings_at", counted)
+
+        def compare():
+            generation = raw.current_generation
+            directory = backend._binding_directory_for(generation)
+            assert directory == _build_binding_directory(generation, observe(generation))
+
+        compare()
+        sid = "ses_batch_directory"
+        for version in (1, 2):
+            backend.put_snapshot(sid, version, {
+                "session_id": sid, "snapshot_sequence": version,
+                "workspace": {"description": str(version) * 1024},
+            })
+            compare()
+            backend.put_event_at_generation(
+                sid, version, {"session_id": sid, "sequence": version},
+                expected_generation=raw.current_generation,
+            )
+            compare()
+            backend.put_claim_batch([
+                {"claim_id": name, "version": version}
+                for name in ("one", "two")
+            ], expected_generation=raw.current_generation)
+            compare()
+        assert len(scans) == 1
+        assert len(backend._binding_directories) == _BINDING_DIRECTORY_MAX_GENERATIONS
+    finally:
+        store.close()
+
+
+@pytest.mark.parametrize("failure", ["duplicate", "partial", "stale", "handle", "external"])
+def test_batch_directory_falls_back_without_exact_proof(failure):
+    class Codes:
+        COMMITTED = "committed"
+
+    writer = _ExactLookupStub(4, [], {})
+    backend = StoreBackend.__new__(StoreBackend)
+    backend._api = (None, ValueError, Codes)
+    backend._store = writer
+    backend._binding_directory_for(4)
+    item = SimpleNamespace(domain_schema=SCHEMA_EVENT, domain_identity=b"a:evt:1")
+    proof = dict(code=Codes.COMMITTED, expected_generation=4, observed_generation=4, generation=5)
+    result = SimpleNamespace(**proof, commits=(SimpleNamespace(**proof),))
+    if failure == "duplicate":
+        result.code = "duplicate"
+    elif failure == "partial":
+        result.commits = ()
+    elif failure == "stale":
+        result.commits[0].observed_generation = 3
+    elif failure == "handle":
+        backend._store = _ExactLookupStub(4, [], {})
+    elif failure == "external":
+        proof.update(expected_generation=5, observed_generation=5, generation=6)
+        result = SimpleNamespace(**proof, commits=(SimpleNamespace(**proof),))
+    backend._advance_batch_directory(writer, result.expected_generation, [item], result)
+    assert result.generation not in backend._binding_directories
+    backend._store.current_generation = result.generation
+    backend._store._bindings.append((SCHEMA_EVENT, b"external:evt:1"))
+    assert list(backend._binding_directory_for(result.generation).events) == ["external"]
+
+
+def test_exact_claim_batch_directory_matches_canonical_rebuild():
+    from mncs_env.store_backend import _build_binding_directory
+
+    class Codes:
+        COMMITTED = "committed"
+
+    rows = [(SCHEMA_CLAIM, b"claim:one:0000000001"), (SCHEMA_EVENT, b"a:evt:1")]
+    writer = _ExactLookupStub(4, rows, {})
+    backend = StoreBackend.__new__(StoreBackend)
+    backend._api = (None, ValueError, Codes)
+    backend._store = writer
+    old = backend._binding_directory_for(4)
+    additions = [(SCHEMA_CLAIM, b"claim:one:0000000002"),
+                 (SCHEMA_CLAIM, b"claim:two:0000000001")]
+    objects = [SimpleNamespace(domain_schema=schema, domain_identity=identity)
+               for schema, identity in additions]
+    proof = dict(code=Codes.COMMITTED, expected_generation=4, observed_generation=4, generation=5)
+    result = SimpleNamespace(**proof, commits=tuple(SimpleNamespace(**proof) for _ in objects))
+    writer.current_generation = 5
+    writer._bindings.extend(additions)
+    backend._advance_batch_directory(writer, 4, objects, result)
+    assert backend._binding_directory_for(5) == _build_binding_directory(5, rows + additions)
+    assert old == _build_binding_directory(4, rows)
+    assert writer.domain_bindings_at_calls == 1
