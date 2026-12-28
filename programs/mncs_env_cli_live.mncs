@@ -17,14 +17,22 @@ use mncs.environment.live_ops.v1 as ops;
 use mncs.environment.github_lifecycle.v1 as gh_life;
 use mncs.atlas.archive.v1 as atlas;
 
-fn out_enter_ok() -> (result: [byte; up_to 1024]) {
+fn out_enter_ok(barriers: u64) -> (result: [byte; up_to 1024]) {
+    let digit: byte = (48 +% barriers) as byte;
     // {"cmd":"enter","admitted":true,"session_persisted":true,"sync_barriers":2}\n
     return [
         123, 34, 99, 109, 100, 34, 58, 34, 101, 110, 116, 101, 114, 34, 44,
         34, 97, 100, 109, 105, 116, 116, 101, 100, 34, 58, 116, 114, 117, 101, 44,
         34, 115, 101, 115, 115, 105, 111, 110, 95, 112, 101, 114, 115, 105, 115, 116, 101, 100, 34, 58, 116, 114, 117, 101, 44,
-        34, 115, 121, 110, 99, 95, 98, 97, 114, 114, 105, 101, 114, 115, 34, 58, 50, 125, 10
+        34, 115, 121, 110, 99, 95, 98, 97, 114, 114, 105, 101, 114, 115, 34, 58, digit, 125, 10
     ];
+}
+
+fn entry_error(code: u64) -> (result: [byte; up_to 1024]) {
+    // session_invalid and entry_busy are distinct recovery paths.
+    if code == 4 { return [123, 34, 101, 114, 114, 111, 114, 34, 58, 34, 115, 101, 115, 115, 105, 111, 110, 95, 105, 110, 118, 97, 108, 105, 100, 34, 125, 10]; }
+    if code == 5 { return [123, 34, 101, 114, 114, 111, 114, 34, 58, 34, 101, 110, 116, 114, 121, 95, 98, 117, 115, 121, 34, 125, 10]; }
+    return out_error();
 }
 
 fn flag(value: bool) -> (result: [byte; up_to 64]) {
@@ -145,21 +153,20 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         if is_enter {
             let entered: ops.LiveEntryReceipt = ops.env_live_enter(true, true);
             if entered.admitted && entered.session_persisted { return app.success(packet); }
-        } else {
-            let resumed: ops.LiveContinueReceipt = ops.env_live_continue(1, true);
-            if resumed.recovered && resumed.next_step == 2 { return app.success(packet); }
-            return app.ApplicationExit { stdout: resume_error(resumed.refusal_code), stderr: [], exit_code: 5 };
+            return app.ApplicationExit { stdout: entry_error(entered.refusal_code), stderr: [], exit_code: 5 };
         }
-        return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 5 };
+        let resumed: ops.LiveContinueReceipt = ops.env_live_continue(1, true);
+        if resumed.recovered && resumed.next_step == 2 { return app.success(packet); }
+        return app.ApplicationExit { stdout: resume_error(resumed.refusal_code), stderr: [], exit_code: 5 };
     }
 
     if is_enter {
         // enter
         let ent: ops.LiveEntryReceipt = ops.env_live_enter(true, true);
         if ent.admitted && ent.session_persisted {
-            return app.success(out_enter_ok());
+            return app.success(out_enter_ok(ent.sync_barriers));
         }
-        return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 3 };
+        return app.ApplicationExit { stdout: entry_error(ent.refusal_code), stderr: [], exit_code: 3 };
     }
     if is_status {
         // status (read-only)

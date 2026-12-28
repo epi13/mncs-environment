@@ -229,6 +229,26 @@ jobs:
             "$cli" test "$suite" "${libs[@]}" --library deps/vm/src --step-budget 20000000 --format json > "$root/result"
             jq -e '.verdict=="PASS" and .summary.passed>0 and .summary.passed==.selection.available_test_count' "$root/result"
           done
+          # Exercise the plain CLI in a separate, disposable workspace.
+          mkdir "$root/plain"
+          printf '{}' > "$root/plain/project.json"
+          plain_entry() {
+            "$cli" run-app apps/mncs-env-live.json --library deps/atlas/src "${libs[@]}" --library deps/doc/native --step-budget 80000000 --grant-fs "fs_root=$root/plain" -- enter
+          }
+          printf 'foreign' > "$root/plain/env-session.dat.tmp"
+          if plain_entry > "$root/refusal"; then exit 1; else test "$?" = 3; fi
+          jq -e '.error=="entry_busy"' "$root/refusal"
+          test "$(cat "$root/plain/env-session.dat.tmp")" = foreign
+          test ! -e "$root/plain/env-session.dat"
+          mv "$root/plain/env-session.dat.tmp" "$root/held"
+          plain_entry | jq -e '.admitted and .sync_barriers==2'
+          original=$(stat -c '%i:%y' "$root/plain/env-session.dat")
+          plain_entry | jq -e '.admitted and .sync_barriers==0'
+          test "$(stat -c '%i:%y' "$root/plain/env-session.dat")" = "$original"
+          printf 'BAD' > "$root/plain/env-session.dat"
+          if plain_entry > "$root/refusal"; then exit 1; else test "$?" = 3; fi
+          jq -e '.error=="session_invalid"' "$root/refusal"
+          test "$(cat "$root/plain/env-session.dat")" = BAD
           cp deps/atlas/site/journal-events/{HEAD,je-*.json} deps/atlas/.mncs/project.json "$root/store/"
           libs+=(--library deps/doc/native --step-budget 80000000 --grant-fs "fs_root=$root/store")
           "$cli" run-app deps/atlas/apps/atlas.json "${libs[@]}" -- migrate

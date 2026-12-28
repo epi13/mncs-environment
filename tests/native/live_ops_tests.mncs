@@ -49,3 +49,9 @@ test require_test_verdict_and_nonempty_selection() -> (result: TestResult) {
     return from_assertion(equals_bool(true, !ops.has_passing_selection(noise)
         && !ops.has_passing_selection(empty) && ops.has_passing_selection(pass), 50004));
 }
+
+test distinguish_staged_entry_from_invalid_session() -> (result: TestResult) {
+    return from_assertion(equals_bool(true, ops.entry_conflict(false, false) == 0
+        && ops.entry_conflict(false, true) == 5 && ops.entry_conflict(true, false) == 4
+        && ops.entry_conflict(true, true) == 4, 50005));
+}

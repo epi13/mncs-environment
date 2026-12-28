@@ -30,7 +30,7 @@ record LiveWorkspaceObservation {
 
 record LiveEntryReceipt {
     admitted: bool,
-    refusal_code: u64, // 0=ok, 1=missing_project_json, 2=mutation_unauthorized, 3=write_failed
+    refusal_code: u64, // 0=ok, 1=missing_project_json, 2=mutation_unauthorized, 3=write_failed, 4=invalid_session, 5=entry_busy
     writable_granted: bool,
     is_non_git_workspace: bool,
     projection_fresh: bool,
@@ -267,6 +267,12 @@ fn discover_live_workspace() -> (result: LiveWorkspaceObservation)
     };
 }
 
+fn entry_conflict(unverified_record: bool, staged: bool) -> (result: u64) {
+    if unverified_record { return 4; }
+    if staged { return 5; }
+    return 0;
+}
+
 fn env_live_enter(writable_requested: bool, write_authorized: bool) -> (result: LiveEntryReceipt)
     capability fs_root
     effect fs_list authorized_by fs_root
@@ -293,6 +299,26 @@ fn env_live_enter(writable_requested: bool, write_authorized: bool) -> (result: 
     if !writable_requested {
         return LiveEntryReceipt {
             admitted: true, refusal_code: 0, writable_granted: false,
+            is_non_git_workspace: obs.is_non_git_workspace,
+            projection_fresh: obs.projection_fresh, provider_bound: obs.provider_bound,
+            session_persisted: false, sync_barriers: 0
+        };
+    }
+    // Reuse the verified record only after the same authority check as first entry.
+    if obs.has_active_session {
+        return LiveEntryReceipt {
+            admitted: true, refusal_code: 0, writable_granted: true,
+            is_non_git_workspace: obs.is_non_git_workspace,
+            projection_fresh: obs.projection_fresh, provider_bound: obs.provider_bound,
+            session_persisted: true, sync_barriers: 0
+        };
+    }
+    // Never replace an unreadable record or take over another writer's stage.
+    let refusal: u64 = entry_conflict(fsd.fs_find_entry(name_session_file()) < 1024,
+        fsd.fs_find_entry(name_session_tmp()) < 1024);
+    if refusal != 0 {
+        return LiveEntryReceipt {
+            admitted: false, refusal_code: refusal, writable_granted: false,
             is_non_git_workspace: obs.is_non_git_workspace,
             projection_fresh: obs.projection_fresh, provider_bound: obs.provider_bound,
             session_persisted: false, sync_barriers: 0
