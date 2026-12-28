@@ -107,6 +107,32 @@ MAX_CONTEXT_UNAVAILABLE_BINDINGS = 8
 MAX_CONTEXT_UNKNOWN_REASON_CODES = 8
 
 
+def _first_capabilities(available: list[dict[str, Any]], writable: list[str],
+                        limit: int) -> list[dict[str, Any]]:
+    """Project the native ambience priority without changing selection or authority."""
+    if limit <= 0:
+        return []
+    if not writable:
+        return available[:limit]
+    projects = set(writable)
+    checks, local, others = [], [], []
+    for row in available:
+        provider = row.get("provider")
+        capability = row.get("capability")
+        if isinstance(provider, str) and provider in projects:
+            check = isinstance(capability, str) and capability.startswith(
+                (provider + ":test/", provider + ":verification-executor/")
+            )
+            bucket = checks if check else local
+        else:
+            bucket = others
+        if len(bucket) < limit:
+            bucket.append(row)
+        if len(checks) == limit:
+            break
+    return (checks + local + others)[:limit]
+
+
 def is_valid_context_response_summary(value: Any) -> bool:
     """Validate current summaries and persisted summaries from before ID capture."""
     v1_keys = {
@@ -12304,7 +12330,7 @@ class Session:
                 "revision": authority.get("revision"),
             },
             "capabilities": {
-                "available": available[:max_capabilities],
+                "available": _first_capabilities(available, writable, max_capabilities),
                 "available_count": len(available),
                 "unavailable_count": unavailable,
                 "availability_attention": {

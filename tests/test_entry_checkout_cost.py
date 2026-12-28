@@ -106,3 +106,30 @@ def test_legacy_store_promotion_rebuilds_directory(tmp_path):
     backend._ensure_writable()
     assert backend._store == (tmp_path, {"session": "native", "verify_on_open": False})
     assert not backend._binding_directories
+
+
+def test_first_page_keeps_project_tests_before_protected_toolchain():
+    def row(provider, name):
+        return dict(provider=provider, capability=f"{provider}:{name}", binding_id=name)
+
+    upstream = [row("compiler", f"test/t{i}") for i in range(27)]
+    checks = [row("doctor", "test/cli"), row("doctor", "verification-executor/repair")]
+    other = [row("doctor", "projection-health"), row("doctor", "analysis")]
+    # Include a similarly named provider and a misleading capability namespace.
+    foreign = [row("doctor-extra", "test/a"), dict(provider="other", capability="doctor:test/b")]
+    available = upstream + other + foreign + checks
+    before = copy.deepcopy(available)
+    page = sessions._first_capabilities(available, ["doctor"], 20)
+    assert page == checks + other + upstream[:16]
+    assert available == before
+    assert sessions._first_capabilities(available, [], 20) == upstream[:20]
+    assert sessions._first_capabilities(available, ["doctor"], 1) == checks[:1]
+    assert sessions._first_capabilities(available, ["doctor"], 0) == []
+    assert sessions._first_capabilities(available, ["doctor"], 40) == checks + other + upstream + foreign
+
+
+def test_first_page_preserves_binding_identity_and_stable_ties():
+    rows = [dict(provider="app", capability="app:test/x", binding_id=str(i)) for i in range(21)]
+    assert sessions._first_capabilities(rows, ["app"], 20) == rows[:20]
+    other = dict(provider="app", capability=None)
+    assert sessions._first_capabilities([other, *rows], ["app"], 2) == rows[:2]
