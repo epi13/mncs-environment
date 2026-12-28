@@ -281,7 +281,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: e45ea272cc05bf687bc1237f89b5854586c59a6e
+          ref: bb6f01f3e37601b7f7eeb97ed8bd8b70096e6992
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:
@@ -289,6 +289,6 @@ jobs:
       - run: python -m pip install 'pytest>=8,<10' jsonschema
       - name: Check projection admission, campaign selection and exact-generation updates
         run: |
-          python -m pytest -q tests/test_native_process_runtime.py tests/test_semantic_projections.py tests/test_selection.py \
+          python -m pytest -q tests/test_entry_checkout_cost.py tests/test_native_process_runtime.py tests/test_semantic_projections.py tests/test_selection.py \
             tests/test_store_session_lookup.py::test_successive_local_binding_extensions_match_canonical_rebuilds \
             tests/test_store_session_lookup.py::test_only_proven_single_commits_extend_same_handle_directory
