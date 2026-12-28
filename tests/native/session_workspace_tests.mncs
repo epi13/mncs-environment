@@ -6,6 +6,7 @@ use mncs.test.assertions;
 use mncs.test.suite;
 use mncs.environment.session.v1 as env_sess;
 use mncs.environment.workspace.v1 as env_ws;
+use mncs.environment.platform_checkout.v1 as platform;
 
 test session_lifecycle_scratch_and_handoff() -> (result: TestResult) {
     let s0: env_sess.EnvironmentSession = env_sess.session_enter(
@@ -68,4 +69,36 @@ test workspace_selection_and_non_git_alpine_transitions() -> (result: TestResult
             && ev3.event_kind == 3 && ev3.retain_historical_catalogue,
         50002
     ));
+}
+
+test platform_registered_main_and_linked_tree() -> (result: TestResult) {
+    let root: [byte; up_to 1024] = [112];
+    let choice: platform.Selection = platform.select_main(root, [112,47,46,119,111,114,107,116,114,101,101,115,47,109,97,105,110,32,116,114,101,101,10,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,10]);
+    let ok: bool = platform.confined(root, root)
+        && platform.sibling([67,58,92,119,92,101,110,118]) == [67,58,47,119,47,109,110,99,115,45,112,108,97,116,102,111,114,109]
+        && platform.verified(root, choice, [112,47,46,119,111,114,107,116,114,101,101,115,47,109,97,105,110,32,116,114,101,101,10,112,47,46,103,105,116,10,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,10])
+        && !platform.verified(root, choice, [112,47,46,119,111,114,107,116,114,101,101,115,47,109,97,105,110,32,116,114,101,101,10,112,47,46,103,105,116,10,49,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,10])
+        && !platform.verified(root, choice, [112,47,46,119,111,114,107,116,114,101,101,115,47,109,97,105,110,32,116,114,101,101,10,113,47,46,103,105,116,10,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,10]);
+    return from_assertion(equals_bool(true, ok, 41831));
+}
+
+test reject_unsafe_or_missing_platform_checkout() -> (result: TestResult) {
+    let root: [byte; up_to 1024] = [112];
+    let absent: platform.Selection = platform.select_main(root, [10,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,10]);
+    let short: platform.Selection = platform.select_main(root, [112,10,48,49,50,51,52,53,54,55,10]);
+    let invalid: platform.Selection = platform.select_main(root, [112,10,120,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,48,49,50,51,52,53,54,55,56,57,10]);
+    let ok: bool = !platform.confined(root, [112,47,46,119,111,114,107,116,114,101,101,115,47,46,46])
+        && !platform.confined(root, [112,47,46,119,111,114,107,116,114,101,101,115,47,46,46,47,101,120,116,101,114,110,97,108])
+        && !platform.confined(root, [112,47,46,119,111,114,107,116,114,101,101,115,47,120,92,121])
+        && !platform.confined(root, [113,47,46,119,111,114,107,116,114,101,101,115,47,109,97,105,110])
+        && absent.path.len == 0 && short.path.len == 0 && invalid.path.len == 0;
+    return from_assertion(equals_bool(true, ok, 41832));
+}
+
+test platform_verification_requires_evidence() -> (result: TestResult) {
+    let ok: bool = platform.test_passed([110,97,116,105,118,101,32,109,110,99,115,45,116,101,115,116,58,32,80,65,83,83,10,115,101,108,101,99,116,105,111,110,58,32,123,34,97,118,97,105,108,97,98,108,101,95,116,101,115,116,95,99,111,117,110,116,34,58,53,125])
+        && !platform.test_passed([110,97,116,105,118,101,32,109,110,99,115,45,116,101,115,116,58,32,80,65,83,83,10,115,101,108,101,99,116,105,111,110,58,32,123,34,97,118,97,105,108,97,98,108,101,95,116,101,115,116,95,99,111,117,110,116,34,58,48,125])
+        && !platform.test_passed([110,97,116,105,118,101,32,109,110,99,115,45,116,101,115,116,58,32,85,78,75,78,79,87,78])
+        && !platform.test_passed([]);
+    return from_assertion(equals_bool(true, ok, 41833));
 }

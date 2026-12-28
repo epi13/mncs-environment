@@ -1,0 +1,122 @@
+mncs 0.19;
+
+// Automatic checkout selection for the two Platform-dependent Environment suites.
+// The grant names are fixed, and the suite selector never becomes a path.
+module mncs.environment.platform_verify.v1;
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.environment.platform_checkout.v1 as platform;
+
+fn request(ctx: app.ApplicationContext, program: [byte; up_to 1024],
+           args: [[byte; up_to 1024]; up_to 256]) -> (result: proc.ProcessRequest) {
+    let env: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    return proc.ProcessRequest {
+        program: program, argv: args, argv_count: args.len, current_dir: ctx.current_dir,
+        environment: [env], environment_count: 1,
+        resources: proc.ProcessResourceEnvelope {
+            memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0
+        },
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 1024, stderr_limit: 1024, deadline_ms: 120000
+    };
+}
+
+fn git_read(ctx: app.ApplicationContext, args: [[byte; up_to 1024]; up_to 256]) -> (result: proc.ProcessResult)
+    capability git
+    effect process_run authorized_by git
+{
+    // A short-lived unit can disappear before the process provider observes
+    // readiness. Repeat this read-only request only for an indeterminate
+    // success flag with a complete, zero-exit observation. Never promote it.
+    let req: proc.ProcessRequest = proc.ProcessRequest { ..request(ctx, [103,105,116], args), deadline_ms: 5000 };
+    let initial: proc.ProcessResult = process_run(req);
+    iterate i up_to 63 carrying r: proc.ProcessResult = initial {
+        if r.success || !r.has_exit_code || r.exit_code != 0 || r.timed_out || r.stdout_truncated || r.stderr_truncated {
+            return r;
+        }
+        next r = process_run(req);
+    }
+    return r;
+}
+
+fn complete(r: proc.ProcessResult) -> (result: bool) {
+    return r.has_exit_code && r.exit_code == 0 && r.success && !r.timed_out
+        && !r.stdout_truncated && !r.stderr_truncated;
+}
+
+fn resolve(ctx: app.ApplicationContext) -> (result: platform.Selection)
+    capability git
+    effect process_run authorized_by git
+{
+    let bad: platform.Selection = platform.Selection { path: [], revision: [] };
+    let root: [byte; up_to 1024] = platform.sibling(ctx.current_dir);
+    if root.len == 0 { return bad; }
+    // Ask Git for the registered checkout of refs/heads/main, never a
+    // guessed directory name or a filesystem search for a matching file.
+    let ref: proc.ProcessResult = git_read(ctx, [
+        [45,67], root, [102,111,114,45,101,97,99,104,45,114,101,102], [45,45,102,111,114,109,97,116,61,37,40,119,111,114,107,116,114,101,101,112,97,116,104,41,37,48,97,37,40,111,98,106,101,99,116,110,97,109,101,41], [114,101,102,115,47,104,101,97,100,115,47,109,97,105,110]
+    ]);
+    if !complete(ref) { return bad; }
+    let choice: platform.Selection = platform.select_main(root, ref.stdout);
+    if choice.path.len == 0 { return bad; }
+    // rev-parse --show-toplevel --path-format=absolute --git-common-dir HEAD
+    let observed: proc.ProcessResult = git_read(ctx, [
+        [45,67], choice.path, [114,101,118,45,112,97,114,115,101], [45,45,115,104,111,119,45,116,111,112,108,101,118,101,108], [45,45,112,97,116,104,45,102,111,114,109,97,116,61,97,98,115,111,108,117,116,101], [45,45,103,105,116,45,99,111,109,109,111,110,45,100,105,114], [72,69,65,68]
+    ]);
+    if !complete(observed) || !platform.verified(root, choice, observed.stdout) { return bad; }
+    // Ignore unrelated work. Reject dirty Platform source or manifest, and
+    // do not refresh the index of another owner's checkout.
+    let state: proc.ProcessResult = git_read(ctx, [
+        [45,45,110,111,45,111,112,116,105,111,110,97,108,45,108,111,99,107,115], [45,67], choice.path, [115,116,97,116,117,115], [45,45,112,111,114,99,101,108,97,105,110], [45,45,117,110,116,114,97,99,107,101,100,45,102,105,108,101,115,61,97,108,108],
+        [45,45], [115,114,99,47,112,108,97,116,102,111,114,109], [46,109,110,99,115,47,112,114,111,106,101,99,116,46,106,115,111,110]
+    ]);
+    if !complete(state) || state.stdout.len != 0 { return bad; }
+    return choice;
+}
+
+fn test_suite(ctx: app.ApplicationContext, source: [byte; up_to 1024], lib: [byte; up_to 1024]) -> (result: proc.ProcessResult)
+    capability compiler
+    effect process_run authorized_by compiler
+{
+    let flag: [byte; up_to 1024] = [45,45,108,105,98,114,97,114,121];
+    return process_run(request(ctx, [109,110,99,115,45,103,101,110,49,48], [
+        [116,101,115,116], source, flag, [115,114,99], flag, [46,46,47,109,110,99,115,45,115,116,100,108,105,98,47,108,105,98,114,97,114,121], flag, lib,
+        flag, [46,46,47,109,110,99,115,45,118,109,47,115,114,99], flag, [46,46,47,109,110,99,115,45,116,101,115,116,47,110,97,116,105,118,101],
+        [45,45,115,116,101,112,45,98,117,100,103,101,116], [50,48,48,48,48,48,48,48], [45,45,102,111,114,109,97,116], [116,101,120,116]
+    ]));
+}
+
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability git capability compiler
+    effect process_run authorized_by git
+    effect process_run authorized_by compiler
+{
+    if ctx.argv_count != 1 || ctx.environment_count != 1 {
+        return app.failure([101,120,112,101,99,116,101,100,32,115,117,105,116,101,32,97,110,100,32,80,65,84,72,10], 2);
+    }
+    let task: [byte; up_to 1024] = ctx.argv[0];
+    let live: bool = task == [108,105,118,101,45,111,112,115];
+    let show: bool = task == [115,111,117,114,99,101];
+    if !show && !live && task != [111,114,99,104,101,115,116,114,97,116,111,114] {
+        return app.failure([101,120,112,101,99,116,101,100,32,108,105,118,101,45,111,112,115,44,32,111,114,99,104,101,115,116,114,97,116,111,114,32,111,114,32,115,111,117,114,99,101,10], 2);
+    }
+    let selected: platform.Selection = resolve(ctx);
+    if selected.path.len == 0 {
+        return app.failure([80,108,97,116,102,111,114,109,32,109,97,105,110,32,117,110,97,118,97,105,108,97,98,108,101,44,32,117,110,115,97,102,101,32,111,114,32,100,105,114,116,121,10], 3);
+    }
+    let lib: [byte; up_to 1024] = platform.join(selected.path, [47,115,114,99]);
+    if show { return app.success(lib); }
+    let suite: [byte; up_to 1024] = select(live, [116,101,115,116,115,47,110,97,116,105,118,101,47,108,105,118,101,95,111,112,115,95,116,101,115,116,115,46,109,110,99,115], [116,101,115,116,115,47,110,97,116,105,118,101,47,111,114,99,104,101,115,116,114,97,116,111,114,95,105,110,116,101,103,114,97,116,105,111,110,95,116,101,115,116,115,46,109,110,99,115]);
+    let result_data: proc.ProcessResult = test_suite(ctx, suite, lib);
+    if !complete(result_data) || !platform.test_passed(result_data.stdout) {
+        return app.ApplicationExit { stdout: result_data.stdout, stderr: result_data.stderr, exit_code: 4 };
+    }
+    let final_selection: platform.Selection = resolve(ctx);
+    if final_selection.path.len == 0 {
+        return app.failure([80,108,97,116,102,111,114,109,32,114,101,118,97,108,105,100,97,116,105,111,110,32,117,110,97,118,97,105,108,97,98,108,101,10], 5);
+    }
+    if selected.path != final_selection.path || selected.revision != final_selection.revision {
+        return app.failure([80,108,97,116,102,111,114,109,32,99,104,101,99,107,111,117,116,32,99,104,97,110,103,101,100,32,100,117,114,105,110,103,32,118,101,114,105,102,105,99,97,116,105,111,110,10], 5);
+    }
+    return app.success(result_data.stdout);
+}

@@ -75,3 +75,34 @@ The independent command in the overview requests full JSON for artifact
 digests, fallback checks and diagnostic evidence. Redirect large reports to
 an evidence file before returning a summary. Use a sibling proposal checkout
 for test execution so relative library roots identify the same dependencies.
+
+## Platform selection
+
+The two registered tests that import Platform call the native
+`apps/platform-verify.json` application. The `live-ops` and `orchestrator`
+selectors invoke only their fixed suites. The `source` selector prints the
+resolved library directory for the overview recipe. The direct recipe also
+accepts an explicit trusted `MNCS_PLATFORM_SRC` directory. The registered
+commands always revalidate the Git selection.
+
+The application uses the Gen-10 process provider and the launcher's bounded
+PATH to invoke Git and mncs-gen10 with separate grants and argument vectors.
+It reads the local main registration from the sibling mncs-platform repository.
+A detached or dirty primary can coexist with a usable main checkout beneath
+its .worktrees directory. The selector checks the physical root, common Git
+directory, revision and clean Platform source and manifest. Unrelated changes
+are preserved. It performs no pull, checkout, copy, reset or branch update.
+
+Missing, unsafe or dirty selections refuse verification. A short Git process
+can exit before the provider records readiness. For a zero exit without a
+success flag and with complete streams, the application retries that read up
+to 63 times. It accepts only an explicit success. The compiler runs once.
+The application checks for a nonempty native PASS selection and rechecks
+the checkout and revision before returning the receipt. A missing process
+provider, lookup failure, truncated receipt or changed checkout cannot establish
+a passing result. These observations cannot rule out changes reverted between
+the two checks.
+
+On hosts without the managed process provider, use the direct recipe with an
+explicit trusted Platform source directory. That path verifies native suites
+without claiming managed checkout selection or process containment.

@@ -213,12 +213,12 @@
     }
   ],
   "entry": [
-    "for suite in tests/native/*.mncs; do\n  mncs-gen10 test \"$suite\" --library src --library native --library \"${MNCS_PLATFORM_SRC:-../mncs-platform/src}\" --library ../mncs-vm/src --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json || exit 1\ndone"
+    "platform_src=\"${MNCS_PLATFORM_SRC:-}\"\nif [ -z \"$platform_src\" ]; then\n  platform_src=\"$(mncs-gen10 run-app apps/platform-verify.json --no-cache --library ../mncs-stdlib/library --grant-process git=git --grant-process compiler=mncs-gen10 --step-budget 20000000 -- source)\" || exit 1\nfi\nfor suite in tests/native/*.mncs; do\n  mncs-gen10 test \"$suite\" --library src --library native --library \"$platform_src\" --library ../mncs-vm/src --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json || exit 1\ndone"
   ],
   "purpose": "mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration.",
   "repository": "mncs-environment",
   "schema_version": "mncs.project-view/1",
-  "source_identity": "sha256:69c56811b5aa09dc9c3cb888fc16598b282fe24565ac9eb76990a5ea20fb286c",
+  "source_identity": "sha256:a058a692ae341044560c016552d700a2a50ec55c50740bfc63b71d2877fc83f5",
   "structure": {
     "layout": "mncs.repository-layout/1",
     "surfaces": [

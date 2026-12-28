@@ -1,0 +1,81 @@
+mncs 0.19;
+
+// A native, read-only selector for Platform main. Git owns registration.
+// Only a direct sibling or a linked tree beneath its .worktrees is eligible.
+module mncs.environment.platform_checkout.v1;
+
+use mncs.std.byte_writer.v1 as bw;
+use mncs.std.hex.v1 as hex;
+
+fn join(a: [byte; up_to 1024], b: [byte; up_to 1024]) -> (result: [byte; up_to 1024]) {
+    let w: bw.ByteWriter = bw.append(bw.append(bw.open(), a), b);
+    if !w.ok { return []; }
+    return bw.finish(w);
+}
+
+fn sibling(cwd: [byte; up_to 1024]) -> (result: [byte; up_to 1024]) {
+    iterate i over cwd carrying sep: u64 = 0 {
+        next sep = select(cwd[i] == 47 || cwd[i] == 92, i + 1, sep);
+    }
+    if sep == 0 { return []; }
+    // Normalize Windows separators to the paths emitted by Git.
+    iterate i over cwd carrying buf: [byte; 1024] = [0; 1024] {
+        next buf = replace(buf, i, select(cwd[i] == 92, 47 as byte, cwd[i]));
+    }
+    return join(buf[0..sep], [109,110,99,115,45,112,108,97,116,102,111,114,109]);
+}
+
+fn confined(root: [byte; up_to 1024], path: [byte; up_to 1024]) -> (result: bool) {
+    if root.len == 0 || path.len == 0 { return false; }
+    if path == root { return true; }
+    let prefix: [byte; up_to 1024] = join(root, [47,46,119,111,114,107,116,114,101,101,115,47]);
+    if prefix.len == 0 || path.len <= prefix.len { return false; }
+    if path[0..prefix.len] != prefix { return false; }
+    // This is a worktree name, not a relative path expression.
+    let name: [byte; up_to 1024] = path[prefix.len..path.len];
+    if name == [46] || name == [46, 46] { return false; }
+    iterate j over name carrying safe: bool = true {
+        next safe = safe && name[j] >= 32 && name[j] != 47 && name[j] != 92 && name[j] != 127;
+    }
+    return safe;
+}
+
+record Selection {
+    path: [byte; up_to 1024],
+    revision: [byte; up_to 64]
+}
+
+// Parse one exact Git record, "<worktreepath>\\n<objectname>\\n".
+fn select_main(root: [byte; up_to 1024], raw: [byte; up_to 1024]) -> (result: Selection) {
+    let bad: Selection = Selection { path: [], revision: [] };
+    if raw.len < 43 { return bad; }
+    if raw[raw.len - 1] != 10 { return bad; }
+    iterate j over raw carrying split: u64 = 0 {
+        next split = select(raw[j] == 10 && split == 0, j + 1, split);
+    }
+    if split == 0 || split >= raw.len { return bad; }
+    let path: [byte; up_to 1024] = raw[0..split - 1];
+    if !confined(root, path) { return bad; }
+    let n: u64 = raw.len - split - 1;
+    if n != 40 && n != 64 { return bad; }
+    let rev: [byte; up_to 64] = raw[split..raw.len - 1];
+    if !hex.is_valid_hex(rev) { return bad; }
+    return Selection { path: path, revision: rev };
+}
+
+// Verify Git resolved the physical top level, the expected common directory
+// and the same revision. A stale registration must not resolve to an ancestor.
+fn verified(root: [byte; up_to 1024], choice: Selection, raw: [byte; up_to 1024]) -> (result: bool) {
+    if !confined(root, choice.path) || choice.revision.len == 0 { return false; }
+    let w: bw.ByteWriter = bw.append(bw.put(bw.append(bw.open(), choice.path), 10), root);
+    let result_buf: bw.ByteWriter = bw.put(bw.append(bw.append(w, [47,46,103,105,116,10]), choice.revision), 10);
+    return result_buf.ok && raw == bw.finish(result_buf);
+}
+
+// The nested CLI must return the native PASS receipt with a nonempty
+// selection. Successful startup alone is not a verification result.
+fn test_passed(output: [byte; up_to 1024]) -> (result: bool) {
+    let header: [byte; up_to 64] = [110,97,116,105,118,101,32,109,110,99,115,45,116,101,115,116,58,32,80,65,83,83,10,115,101,108,101,99,116,105,111,110,58,32,123,34,97,118,97,105,108,97,98,108,101,95,116,101,115,116,95,99,111,117,110,116,34,58];
+    if output.len <= header.len { return false; }
+    return output[0..header.len] == header && output[header.len] >= 49 && output[header.len] <= 57;
+}

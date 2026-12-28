@@ -1,7 +1,7 @@
 {
   "schema_version": "mncs-family.repository-manifest/v0alpha1",
   "repository": "mncs-environment",
-  "revision": 14,
+  "revision": 15,
   "manifest_location": "in-repository",
   "authority": {
     "note": "mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration."
@@ -352,23 +352,28 @@
         "command": {
           "argv": [
             "mncs-gen10",
-            "test",
-            "tests/native/live_ops_tests.mncs",
-            "--library",
-            "src",
+            "run-app",
+            "apps/platform-verify.json",
+            "--no-cache",
             "--library",
             "../mncs-stdlib/library",
-            "--library",
-            "../mncs-platform/src",
-            "--library",
-            "../mncs-test/native",
+            "--grant-process",
+            "git=git",
+            "--grant-process",
+            "compiler=mncs-gen10",
             "--step-budget",
             "20000000",
-            "--format",
-            "text"
+            "--",
+            "live-ops"
           ],
           "timeout_seconds": 300
-        }
+        },
+        "invalidation_dependencies": [
+          "apps/platform-verify.json",
+          "src/environment/platform_checkout.mncs",
+          "programs/platform_verify.mncs",
+          "tests/native/live_ops_tests.mncs"
+        ]
       },
       {
         "test": "environment-orchestrator-integration",
@@ -381,16 +386,69 @@
         "command": {
           "argv": [
             "mncs-gen10",
+            "run-app",
+            "apps/platform-verify.json",
+            "--no-cache",
+            "--library",
+            "../mncs-stdlib/library",
+            "--grant-process",
+            "git=git",
+            "--grant-process",
+            "compiler=mncs-gen10",
+            "--step-budget",
+            "20000000",
+            "--",
+            "orchestrator"
+          ],
+          "timeout_seconds": 300
+        },
+        "invalidation_dependencies": [
+          "apps/platform-verify.json",
+          "src/environment/platform_checkout.mncs",
+          "programs/platform_verify.mncs",
+          "tests/native/orchestrator_integration_tests.mncs"
+        ]
+      },
+      {
+        "test": "environment-pressure-sync",
+        "covers": [
+          "workspace-readiness"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "mncs-gen10",
             "test",
-            "tests/native/orchestrator_integration_tests.mncs",
+            "tests/native/pressure_sync.mncs",
             "--library",
             "src",
             "--library",
             "../mncs-stdlib/library",
             "--library",
-            "../mncs-platform/src",
+            "../mncs-test/native",
+            "--step-budget",
+            "20000000",
+            "--format",
+            "text"
+          ],
+          "timeout_seconds": 300
+        }
+      },
+      {
+        "test": "environment-test-receipts",
+        "covers": [
+          "environment-capabilities"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "mncs-gen10",
+            "test",
+            "tests/native/test_receipts.mncs",
             "--library",
-            "../mncs-vm/src",
+            "src",
+            "--library",
+            "../mncs-stdlib/library",
             "--library",
             "../mncs-test/native",
             "--step-budget",

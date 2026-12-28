@@ -6,8 +6,12 @@
 mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration.
 
 ```bash
+platform_src="${MNCS_PLATFORM_SRC:-}"
+if [ -z "$platform_src" ]; then
+  platform_src="$(mncs-gen10 run-app apps/platform-verify.json --no-cache --library ../mncs-stdlib/library --grant-process git=git --grant-process compiler=mncs-gen10 --step-budget 20000000 -- source)" || exit 1
+fi
 for suite in tests/native/*.mncs; do
-  mncs-gen10 test "$suite" --library src --library native --library "${MNCS_PLATFORM_SRC:-../mncs-platform/src}" --library ../mncs-vm/src --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json || exit 1
+  mncs-gen10 test "$suite" --library src --library native --library "$platform_src" --library ../mncs-vm/src --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json || exit 1
 done
 ```
 
@@ -24,7 +28,7 @@ Semantic sources and ownership: `.mncs/projections.json`.
 
 Canonical machine-native development environment for assembling work intent, repository state, services, capabilities, triggers, memory, authority, provenance, and execution context into a coherent entry point for agents and other MNCS consumers.
 
-The command above expects sibling native checkouts. If Platform main is in a linked worktree, set `MNCS_PLATFORM_SRC` to its absolute `src` directory. Tests use the module paths directly. No copied library tree is needed.
+The native selector resolves Platform main in the sibling or its registered linked worktree. The [checkout rules](docs/native-bootstrap.md#platform-selection) describe the required Git and process capabilities. Set `MNCS_PLATFORM_SRC` to an explicit trusted source directory for direct testing on other layouts or hosts.
 
 See [native qualification](docs/native-bootstrap.md) and [the live CLI](docs/live-operational-convergence.md). The native CLI uses a granted, single-writer workspace. Authenticated Control may still select an older installed service. Its authority, claims and session records are separate.
 
