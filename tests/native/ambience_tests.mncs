@@ -65,3 +65,12 @@ test preserve_small_context_after_required_compaction() -> (result: TestResult) 
     return from_assertion(equals_bool(true, plan.valid && plan.modes[0] == 0
         && plan.modes[1] == 1 && plan.final_total_bytes == 180, 50203));
 }
+
+test prioritize_project_verification_in_bounded_context() -> (result: TestResult) {
+    let check: u64 = amb.capability_display_rank(true, true);
+    let local: u64 = amb.capability_display_rank(true, false);
+    let dependency: u64 = amb.capability_display_rank(false, false);
+    let foreign_test: u64 = amb.capability_display_rank(false, true);
+    return from_assertion(equals_bool(true, check < local && local < dependency
+        && foreign_test == dependency, 50204));
+}

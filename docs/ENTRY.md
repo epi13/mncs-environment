@@ -19,7 +19,12 @@ a distinct campaign ID. Here is an example for this repository.
 ```
 
 Confirm the selected checkout, writable repositories and readiness. Select
-a declared test from `capabilities.available`. For example, call `verify`
+a declared test from `capabilities.available`. The first page puts available
+tests and verification executors from writable providers first, then other
+available capabilities from those providers, then dependencies. Ordering is
+stable within each group. When the page is truncated, request one binding
+with `capabilities` and its exact `capability`, or page through the summary.
+This ordering grants no additional authority. For example, call `verify`
 with the returned `session_id` and `capability` set to
 `mncs-environment:test/environment-ambience`. Check the provider result and
 return code. A successful transport response with `deferred-coordination`

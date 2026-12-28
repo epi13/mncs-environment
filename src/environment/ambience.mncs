@@ -167,3 +167,10 @@ fn evaluate_projections(
         reconcile_required: needs_rec
     };
 }
+
+// Only available bindings participate. Stable ties preserve the inventory's
+// canonical order and distinct binding identities. These ranks affect display
+// only. Neither project ownership nor a high rank grants invocation authority.
+fn capability_display_rank(writable_provider: bool, project_verification: bool) -> (result: u64) {
+    return select(writable_provider, select(project_verification, 0, 1), 2);
+}
