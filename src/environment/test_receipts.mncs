@@ -1,0 +1,139 @@
+mncs 0.19;
+module mncs.environment.test_receipts.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.process.v1 as proc;
+use mncs.std.hex.v1 as hex;
+
+// The trusted session supplies the non-source measurement and pins the
+// previous packet independently of its storage location.
+record Prior {
+    path: [byte; up_to 1024],
+    packet_digest: [byte; up_to 71],
+    evidence_id: [byte; up_to 71]
+}
+record Request {
+    schema_version: [byte; up_to 64],
+    obligation: [byte; up_to 1024],
+    non_source_identity: [byte; up_to 71],
+    suite: [byte; up_to 1024],
+    test_library: [byte; up_to 1024],
+    stdlib: [byte; up_to 1024],
+    prior: [Prior; up_to 1]
+}
+record Closure {
+    schema_version: [byte; up_to 64],
+    complete: bool,
+    closure_digest: [byte; up_to 71],
+    compile_configuration: [byte; up_to 71]
+}
+record Receipt {
+    schema_version: [byte; up_to 64],
+    verdict: [byte; up_to 16],
+    classification: [byte; up_to 64],
+    selected_test_count: u64,
+    evidence_id: [byte; up_to 71],
+    inventory_identity: [byte; up_to 64],
+    resolution_closure: Closure
+}
+record Pair {
+    verified: bool,
+    non_source_inputs_bound: bool,
+    evidence_id: [byte; up_to 71],
+    current: Closure,
+    prior: Closure
+}
+record Packet {
+    schema_version: [byte; up_to 64],
+    obligation: [byte; up_to 1024],
+    non_source_identity: [byte; up_to 71],
+    receipt: Receipt,
+    compiler_pair: [Pair; up_to 1]
+}
+
+fn packet_schema() -> (result: [byte; up_to 64]) { return [109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,116,101,115,116,45,112,97,99,107,101,116,47,49]; }
+
+fn digest_ok(value: [byte; up_to 71]) -> (result: bool) {
+    if value.len != 71 { return false; }
+    return value[0..7] == [115,104,97,50,53,54,58] && hex.is_valid_hex(value[7..71]);
+}
+
+fn accepted(r: Receipt) -> (result: bool) {
+    let c: Closure = r.resolution_closure;
+    return r.schema_version == [109,110,99,115,46,110,97,116,105,118,101,45,116,101,115,116,45,114,101,99,101,105,112,116,47,49]
+        && r.verdict == [80,65,83,83] && r.classification == [112,97,115,115,101,100] && r.selected_test_count > 0
+        && digest_ok(r.evidence_id) && r.inventory_identity.len == 64
+        && hex.is_valid_hex(r.inventory_identity)
+        && c.schema_version == [109,110,99,115,46,99,111,109,112,105,108,101,114,46,114,101,115,111,108,117,116,105,111,110,45,99,108,111,115,117,114,101,47,49]
+        && c.complete && digest_ok(c.closure_digest) && digest_ok(c.compile_configuration);
+}
+
+fn packet_id(packet: Packet) -> (result: [byte; up_to 71])
+    capability receipts
+    effect structured_digest authorized_by receipts
+{
+    let digest: [byte; up_to 64] = structured_digest(packet);
+    let seed: [byte; 32] = [0; 32];
+    let bytes: [byte; 32] = copy_span(seed, 0, digest, 0, 32);
+    return hex.format_sha256_id(bytes);
+}
+
+fn run(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability compiler capability receipts
+    effect process_run authorized_by compiler
+    effect structured_read authorized_by receipts
+    effect structured_write authorized_by receipts
+    effect structured_digest authorized_by receipts
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count != 3 || ctx.argv[1] == ctx.argv[2] {
+        return app.failure([101,120,112,101,99,116,101,100,32,99,111,109,112,105,108,101,114,32,114,101,113,117,101,115,116,32,111,117,116,112,117,116], 2);
+    }
+    let req: Request = structured_read(ctx.argv[1], [109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,116,101,115,116,45,114,101,113,117,101,115,116,47,49]);
+    if req.obligation.len == 0 || !digest_ok(req.non_source_identity)
+        || req.suite.len == 0 || req.suite[0] == 45 || req.test_library.len == 0 || req.stdlib.len == 0 {
+        return app.failure([105,110,118,97,108,105,100,32,109,101,97,115,117,114,101,109,101,110,116], 2);
+    }
+    let limits: proc.ProcessResourceEnvelope = proc.ProcessResourceEnvelope {
+        memory_high_bytes: 0, memory_max_bytes: 0, swap_max_bytes: 0, has_swap_max: false, process_max: 0
+    };
+    let child: proc.ProcessCapture = process_run(proc.ProcessRequest {
+        program: ctx.argv[0], current_dir: ctx.current_dir,
+        argv: [[116,101,115,116], req.suite, [45,45,108,105,98,114,97,114,121], req.test_library, [45,45,108,105,98,114,97,114,121], req.stdlib,
+            [45,45,102,111,114,109,97,116], [114,101,99,101,105,112,116]], argv_count: 8,
+        environment: [], environment_count: 0, resources: limits,
+        stdin: [], stdin_chunks: [], stdin_chunk_count: 0,
+        stdout_limit: 1024, stderr_limit: 1024, deadline_ms: 120000
+    });
+    if !child.has_exit_code || !child.success || child.exit_code != 0 || child.timed_out
+        || child.stdout_truncated || child.stderr_truncated {
+        return app.failure([116,101,115,116,32,101,120,101,99,117,116,105,111,110,32,117,110,97,118,97,105,108,97,98,108,101], 3);
+    }
+    let current: Receipt = structured_decode(child.stdout, []);
+    if !accepted(current) { return app.failure([105,110,99,111,109,112,108,101,116,101,32,99,111,109,112,105,108,101,114,32,114,101,99,101,105,112,116], 4); }
+    let fresh: Packet = Packet {
+        schema_version: packet_schema(), obligation: req.obligation,
+        non_source_identity: req.non_source_identity, receipt: current, compiler_pair: []
+    };
+    iterate i over req.prior carrying packet: Packet = fresh {
+        let pin: Prior = req.prior[i];
+        if pin.path == ctx.argv[2] || !digest_ok(pin.packet_digest) || !digest_ok(pin.evidence_id) {
+            return app.failure([105,110,118,97,108,105,100,32,112,114,105,111,114,32,114,101,102,101,114,101,110,99,101], 5);
+        }
+        let previous: Packet = structured_read(pin.path, packet_schema());
+        if packet_id(previous) != pin.packet_digest || !accepted(previous.receipt)
+            || previous.obligation != req.obligation || previous.receipt.evidence_id != pin.evidence_id {
+            return app.failure([112,114,105,111,114,32,101,118,105,100,101,110,99,101,32,109,105,115,109,97,116,99,104], 5);
+        }
+        let pair: Pair = Pair {
+            verified: true, non_source_inputs_bound: previous.non_source_identity == req.non_source_identity,
+            evidence_id: previous.receipt.evidence_id, current: current.resolution_closure,
+            prior: previous.receipt.resolution_closure
+        };
+        next packet = Packet { ..fresh, compiler_pair: [pair] };
+    }
+    let identity: [byte; up_to 71] = packet_id(packet);
+    if structured_write(ctx.argv[2], packet_schema(), packet) == 0 {
+        return app.failure([112,117,98,108,105,99,97,116,105,111,110,32,102,97,105,108,101,100], 6);
+    }
+    return app.success(identity);
+}

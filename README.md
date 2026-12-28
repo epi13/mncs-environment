@@ -385,3 +385,5 @@ session-activity --activity-section demand`. Availability, delivered responses,
 verified outcomes and useful work remain separate. See the
 [observation contract](docs/DEMAND_OBSERVATION.md) and
 [measured evidence](docs/DEMAND_OBSERVATION_EVIDENCE.md).
+
+See [native test receipt binding](docs/native-test-receipts.md) for compiler-backed evidence capture and prior receipt checks.

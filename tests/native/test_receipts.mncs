@@ -1,0 +1,49 @@
+mncs 0.19;
+module mncs.environment.tests.test_receipts;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.std.hex.v1 as hex;
+use mncs.environment.test_receipts.v1 as receipts;
+
+fn passing() -> (result: receipts.Receipt) {
+    let bytes: [byte; 32] = [171; 32];
+    let digest: [byte; 71] = hex.format_sha256_id(bytes);
+    let closure: receipts.Closure = receipts.Closure {
+        schema_version: [109,110,99,115,46,99,111,109,112,105,108,101,114,46,114,101,115,111,108,117,116,105,111,110,45,99,108,111,115,117,114,101,47,49], complete: true,
+        closure_digest: digest, compile_configuration: digest
+    };
+    return receipts.Receipt {
+        schema_version: [109,110,99,115,46,110,97,116,105,118,101,45,116,101,115,116,45,114,101,99,101,105,112,116,47,49],
+        verdict: [80,65,83,83], classification: [112,97,115,115,101,100], selected_test_count: 1,
+        evidence_id: digest, inventory_identity: hex.encode_digest_64(bytes),
+        resolution_closure: closure
+    };
+}
+
+test require_executed_passing_selection() -> (result: TestResult) {
+    let r: receipts.Receipt = passing();
+    let valid: bool = receipts.accepted(r)
+        && !receipts.accepted(receipts.Receipt { ..r, selected_test_count: 0 })
+        && !receipts.accepted(receipts.Receipt { ..r, verdict: [70,65,73,76] })
+        && !receipts.accepted(receipts.Receipt { ..r, classification: [117,110,107,110,111,119,110] })
+        && !receipts.accepted(receipts.Receipt { ..r, schema_version: [] })
+        && !receipts.accepted(receipts.Receipt { ..r, evidence_id: [] })
+        && !receipts.accepted(receipts.Receipt { ..r, inventory_identity: [122; 64] });
+    return from_assertion(equals_bool(true, valid, 50101));
+}
+
+test require_complete_compiler_binding() -> (result: TestResult) {
+    let r: receipts.Receipt = passing();
+    let c: receipts.Closure = r.resolution_closure;
+    let valid: bool = !receipts.accepted(receipts.Receipt {
+        ..r, resolution_closure: receipts.Closure { ..c, complete: false }
+    }) && !receipts.accepted(receipts.Receipt {
+        ..r, resolution_closure: receipts.Closure { ..c, schema_version: [] }
+    }) && !receipts.accepted(receipts.Receipt {
+        ..r, resolution_closure: receipts.Closure { ..c, closure_digest: [48; 71] }
+    }) && !receipts.accepted(receipts.Receipt {
+        ..r, resolution_closure: receipts.Closure { ..c, compile_configuration: [] }
+    });
+    return from_assertion(equals_bool(true, valid, 50102));
+}
