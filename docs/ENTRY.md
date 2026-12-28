@@ -2,13 +2,48 @@
 
 ## Arrival
 
-From the Environment checkout: `./scripts/mncs-env enter --consumer my-agent`.
-The checked-in development definition selects its declared sibling providers
-and grants writable intent only to Environment. Its required services include
-workspace discovery, compiler/VM coherence and the resident Language Service. Optional undeclared provider invocations are reported as degradation;
-this does not mean that every resident MNCS service is running.
+Use the authenticated `mncs_environment` tool. To recover after a lost response,
+send `continuation` with the original project and campaign ID first. If it
+returns one ready session, use its `selected_session_id`. For new work, supply
+a distinct campaign ID. Here is an example for this repository.
 
-From another project, call the same executable by its path. Selection precedence:
+```json
+{
+  "project": "mncs-environment",
+  "operation": "enter",
+  "arguments": {
+    "definition": ".mncs/project-environment.json",
+    "campaign_id": "cmp_example_ambience_review"
+  }
+}
+```
+
+Confirm the selected checkout, writable repositories and readiness. Select
+a declared test from `capabilities.available`. For example, call `verify`
+with the returned `session_id` and `capability` set to
+`mncs-environment:test/environment-ambience`. Check the provider result and
+return code. A successful transport response with `deferred-coordination`
+and a null return code means no test ran.
+
+When isolation is required, prepare a clean registered proposal worktree.
+For an already writable project, `scope_grant` takes `session_id`, `campaign_id`,
+`repository` and `expected_authority_revision` from the current authority
+revision. Use `workspace_checkout` for a workspace-relative sibling or
+`checkout_path` for a repository-relative path. Supply only one, with no
+absolute path or parent traversal. If required, use the approved reference
+`campaign-writable-checkout:<campaign_id>:<repository>:<session_id>`.
+On a generation conflict with `publication_completed: false`, refresh
+`context` and recheck authority before retrying the same request.
+
+To finish, use the operation and arguments in `actions.complete` from active
+authenticated entry. The `complete` operation requires an outcome such as
+`completed`. Check the returned checkpoint and claim release result.
+
+### Compatibility CLI
+
+The CLI examples below refer to the installed compatibility service. This
+checkout no longer ships the launcher. Use the installed `mncs-env` command
+with the intended state directory and backend. Selection precedence follows.
 
 1. Explicit `--definition` and optional `--workspace`.
 2. Closest `.mncs/environment.json`, walking ancestors up to the selected
@@ -396,7 +431,8 @@ campaign ID. Independent work needs a different task identity and campaign. A
 task selector cannot be combined with `--new-session`.
 
 Entry and `reconcile` serialize per state directory and backend. A waiter
-polls the kernel lock for at most 15 seconds by default. On exhaustion
+polls the kernel lock for up to 60 seconds for authenticated Store entry.
+Reconciliation and other entry paths default to 15 seconds. On exhaustion
 `entry-busy` reports the backend, elapsed wait, budget, and
 `publication_completed: false` for that waiter. The holder may still publish.
 Retry with the same identity and arguments. The lock releases on process exit.
@@ -537,7 +573,7 @@ Read the authorized session's evidence pages with `campaign-state`; follow
 needed:
 
 ```sh
-./scripts/mncs-env campaign-state "$SESSION" \
+mncs-env campaign-state "$SESSION" \
   --evidence-offset 0 --evidence-limit 8
 ```
 
@@ -653,7 +689,7 @@ For a proposal in an unselected worktree, pass its explicit worktree scope
 without acquiring a claim:
 
 ```sh
-./scripts/mncs-env authority "$SESSION" --action write \
+mncs-env authority "$SESSION" --action write \
   --target mncs-environment \
   --scope-json '{"kind":"worktree","checkout":"/workspace/mncs-environment/.worktrees/change","branch":"campaign/change","exclusive":false}'
 ```
@@ -692,7 +728,7 @@ require a persistent claim. With an observed
 checkout, evaluate the operation directly:
 
 ```sh
-./scripts/mncs-env authority "$SESSION" --action merge \
+mncs-env authority "$SESSION" --action merge \
   --target "$CHECKOUT"
 ```
 
@@ -700,7 +736,7 @@ To evaluate a different registered destination while addressing the repository
 by its logical name, pass the exact operation scope directly:
 
 ```sh
-./scripts/mncs-env authority "$SESSION" --action merge \
+mncs-env authority "$SESSION" --action merge \
   --target mncs-environment \
   --scope-json '{"kind":"worktree","checkout":"/workspace/mncs-environment/.worktrees/change","branch":"campaign/change","exclusive":false}'
 ```
@@ -1091,11 +1127,11 @@ The established expanded JSON remains the default for CLI and Python consumers.
 For lossless inspection with repeated observations represented once:
 
 ```bash
-./scripts/mncs-env resolve --definition .mncs/environment.json --compact
-./scripts/mncs-env workspace --root /path/to/workspace --repository mncs-environment --compact
-./scripts/mncs-env inspect SESSION --section workspace --compact
-./scripts/mncs-env inspect SESSION --section bindings --compact
-./scripts/mncs-env capabilities SESSION --capability PROVIDER:CAPABILITY
+mncs-env resolve --definition .mncs/environment.json --compact
+mncs-env workspace --root /path/to/workspace --repository mncs-environment --compact
+mncs-env inspect SESSION --section workspace --compact
+mncs-env inspect SESSION --section bindings --compact
+mncs-env capabilities SESSION --capability PROVIDER:CAPABILITY
 ```
 
 `--compact` adds `representation: shared-json-pointers`. Repeated worktree
