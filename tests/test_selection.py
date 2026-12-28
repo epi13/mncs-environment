@@ -169,3 +169,33 @@ def test_exact_session_heads_skip_replay_and_detect_changes():
     store.cached_session_heads = lambda generation: None
     assert select(store) == ['a', 'b']
     assert len(store.delta_cursors) == 1
+
+
+def test_new_campaign_reuses_live_membership_but_rechecks_identity_and_owner():
+    store = Store()
+    store.add_snapshot('a', {'campaign': {'identity': 'old'}, 'lifecycle': 'completed'})
+    store.add_snapshot('b', {'campaign': {'identity': 'other'}, 'lifecycle': 'active'})
+    assert selection.campaign_sessions(store, 'old') == []
+    store.reads.clear()
+    assert selection.campaign_sessions(store, 'new') == []
+    assert store.reads == []
+    assert store.writes == 1
+    store.add_snapshot('a', {'campaign': {'identity': 'new'}, 'lifecycle': 'active', 'owner': 1})
+    assert selection.campaign_sessions(store, 'new', refine=lambda s: s['owner'] == 1) == ['a']
+    assert selection.campaign_sessions(store, 'new', refine=lambda s: s['owner'] == 2) == []
+    store.add_snapshot('a', {'campaign': {'identity': 'new'}, 'lifecycle': 'completed'})
+    assert selection.campaign_sessions(store, 'new') == []
+
+
+def test_campaign_routing_rechecks_updates_and_rebuilds_missing_keys():
+    store = Store()
+    store.add_snapshot('a', {'campaign': {'identity': 'A'}, 'lifecycle': 'active'})
+    assert selection.campaign_sessions(store, 'A') == ['a']
+    store.add_snapshot('a', {'campaign': {'identity': 'B'}, 'lifecycle': 'active'})
+    assert selection.campaign_sessions(store, 'A') == []
+    assert selection.campaign_sessions(store, 'B') == ['a']
+    row = store.row[1]['selection']
+    del row['campaign_keys']['a']
+    row.pop('identity')
+    row['identity'] = selection.digest_hex(row, length=64)
+    assert selection.campaign_sessions(store, 'B') == ['a']

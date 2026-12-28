@@ -678,3 +678,61 @@ def test_continuation_capsule_projection_matches_context_without_scanning_claims
         }
     finally:
         store.close()
+
+
+def test_successive_local_binding_extensions_match_canonical_rebuilds():
+    from mncs_env import store_backend as backend
+    rows = []
+    directory = backend._build_binding_directory(0, rows)
+    for schema, identity in [
+        (backend.SCHEMA_SNAPSHOT, b'a:snap:0000000001'),
+        (backend.SCHEMA_SNAPSHOT, b'a:snap:2'),
+        (backend.SCHEMA_SNAPSHOT, b'a:snap:0000000002'),
+        (backend.SCHEMA_SNAPSHOT, b'b:snap:0000000001'),
+        (backend.SCHEMA_SNAPSHOT, b'b:chk:key'),
+        (backend.SCHEMA_EVENT, b'a:evt:0000000002'),
+        (backend.SCHEMA_EVENT, b'a:evt:0000000001'),
+        (backend.SCHEMA_PROJECTION, b'proj:a:3'),
+        (backend.SCHEMA_PROJECTION, b'proj:a:2'),
+        (backend.SCHEMA_CLAIM, b'claim:name:0000000003'),
+        (backend.SCHEMA_CLAIM, b'claim:name:0000000002'),
+        (backend.SCHEMA_CLAIM, b'legacy'),
+        (b'unrelated', b'a:evt:4'),
+    ]:
+        old = directory
+        directory = backend._extend_directory(old, (schema, identity))
+        assert old == backend._build_binding_directory(len(rows), rows)
+        rows.append((schema, identity))
+        assert directory == backend._build_binding_directory(len(rows), rows)
+
+
+def test_only_proven_single_commits_extend_same_handle_directory():
+    class Codes:
+        COMMITTED = 1
+        STALE_GENERATION = 2
+
+    class Writer(_ExactLookupStub):
+        def put_bound_object(self, **request):
+            previous = self.current_generation
+            self.current_generation += 1
+            self._bindings.append((request['domain_schema'], request['domain_identity']))
+            return SimpleNamespace(code=Codes.COMMITTED, generation=self.current_generation,
+                                   observed_generation=previous,
+                                   expected_generation=request['expected_generation'])
+
+    writer = Writer(0, [], {})
+    backend = StoreBackend.__new__(StoreBackend)
+    backend._api = (None, ValueError, Codes)
+    backend._store = writer
+    backend._binding_directory_for(0)
+    for seq in range(1, 5):
+        backend._put_immutable(schema=SCHEMA_EVENT, identity=f'a:evt:{seq:010d}'.encode(),
+                               payload=b'{}')
+        assert len(backend._binding_directory_for(seq).events['a']) == seq
+    assert writer.domain_bindings_at_calls == 1
+    assert len(backend._binding_directories) == 2
+    writer.current_generation += 1
+    writer._bindings.append((SCHEMA_EVENT, b'external:evt:0000000001'))
+    backend._put_immutable(schema=SCHEMA_EVENT, identity=b'a:evt:0000000005', payload=b'{}')
+    assert 'external' in backend._binding_directory_for(6).events
+    assert writer.domain_bindings_at_calls == 2

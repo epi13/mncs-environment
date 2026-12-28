@@ -396,6 +396,60 @@ class _BindingDirectory:
     projection_versions: dict[str, int]
 
 
+def _extend_directory(base: _BindingDirectory, binding: tuple[bytes, bytes]) -> _BindingDirectory:
+    """Copy only affected buckets after a confirmed single-object append."""
+    delta = _build_binding_directory(base.generation + 1, [binding])
+
+    def merge(index, additions, **order):
+        if not additions:
+            return index
+        result = index.copy()
+        for key, entries in additions.items():
+            result[key] = tuple(sorted(index.get(key, ()) + entries, **order))
+        return result
+
+    snapshots = base.snapshot_revisions
+    if delta.snapshot_revisions:
+        snapshots = snapshots.copy()
+        for sid, entries in delta.snapshot_revisions.items():
+            snapshots[sid] = _ordered_revisions(sid, snapshots.get(sid, ()) + entries)
+
+    def union(values, extra):
+        return tuple(sorted(set(values).union(extra))) if extra else values
+
+    claims = base.claims_latest
+    if delta.claims_latest:
+        claims = claims.copy()
+        for key, entry in delta.claims_latest.items():
+            if key not in claims or claims[key][0] < entry[0]:
+                claims[key] = entry
+    versions = base.projection_versions
+    if delta.projection_versions:
+        versions = versions.copy()
+        for key, version in delta.projection_versions.items():
+            versions[key] = max(version, versions.get(key, 0))
+    return _BindingDirectory(
+        generation=delta.generation,
+        session_ids=union(base.session_ids, delta.session_ids),
+        snapshot_revisions=snapshots,
+        checkpoints=merge(base.checkpoints, delta.checkpoints),
+        events=merge(base.events, delta.events, key=lambda entry: (entry[0], entry[1])),
+        claims_latest=claims,
+        claims_all=union(base.claims_all, delta.claims_all),
+        claims_noncanonical=union(base.claims_noncanonical, delta.claims_noncanonical),
+        projections=merge(base.projections, delta.projections, reverse=True),
+        projection_versions=versions,
+    )
+
+
+def _ordered_revisions(sid, revisions):
+    return tuple(sorted(
+        set(revisions),
+        key=lambda pair: (pair[0], pair[1] == _snapshot_identity(sid, pair[0]), pair[1]),
+        reverse=True,
+    ))
+
+
 def _build_binding_directory(
     generation: int, bindings: tuple[tuple[bytes, bytes], ...] | list[tuple[bytes, bytes]],
 ) -> _BindingDirectory:
@@ -424,11 +478,7 @@ def _build_binding_directory(
         generation=generation,
         session_ids=tuple(sorted(session_ids)),
         snapshot_revisions={
-            sid: tuple(sorted(
-                set(revs),
-                key=lambda pair: (pair[0], pair[1] == _snapshot_identity(sid, pair[0]), pair[1]),
-                reverse=True,
-            ))
+            sid: _ordered_revisions(sid, revs)
             for sid, revs in snapshot_map.items()
         },
         checkpoints={
@@ -665,9 +715,10 @@ class StoreBackend:
         ).encode()
         last_error: Exception | None = None
         for _ in range(MAX_CAS_RETRIES):
-            generation = self._store.current_generation
+            store = self._store
+            generation = store.current_generation
             try:
-                result = self._store.put_bound_object(
+                result = store.put_bound_object(
                     domain_schema=schema,
                     domain_identity=identity,
                     descriptor=descriptor,
@@ -689,6 +740,20 @@ class StoreBackend:
             if result.code == StoreResultCode.STALE_GENERATION:
                 last_error = StoreError(result.code, "generation advanced; retrying")
                 continue
+            # Only this exact CAS proves there was one addition. Replays,
+            # external writers and handle changes use the canonical read path.
+            if (result.code == StoreResultCode.COMMITTED
+                    and getattr(result, "observed_generation", None) == generation
+                    and getattr(result, "expected_generation", None) == generation
+                    and getattr(result, "generation", None) == generation + 1):
+                with self._cache_lock():
+                    if self._store is store and getattr(self, "_binding_cache_store", None) is store:
+                        cache = self._binding_directories
+                        base = cache.get(generation)
+                        if base is not None and result.generation not in cache:
+                            cache[result.generation] = _extend_directory(base, (schema, identity))
+                            while len(cache) > _BINDING_DIRECTORY_MAX_GENERATIONS:
+                                cache.popitem(last=False)
             return result
         raise last_error or StoreError(StoreResultCode.CONFLICT, "CAS retries exhausted")
 

@@ -64,18 +64,19 @@ def _valid_cache(cached, selector):
 
 
 def campaign_sessions(store, campaign_id, *, refine=None):
-    """Index the entire live campaign, including foreign owners and checkouts."""
+    """Reuse one live set. Recheck campaign and caller constraints on every read."""
     return select(
-        store, {'live_campaign': campaign_id},
-        lambda snapshot: (
+        store, {'live_campaigns': 'by-identity/1'},
+        lambda snapshot: snapshot.get('lifecycle') not in ('completed', 'failed'),
+        campaign_key=digest_hex(campaign_id, length=64),
+        refine=lambda snapshot: (
             (snapshot.get('campaign') or {}).get('identity') == campaign_id
-            and snapshot.get('lifecycle') not in ('completed', 'failed')
+            and (refine is None or refine(snapshot))
         ),
-        refine=refine,
     )
 
 
-def select(store, selector, matches, *, refine=None, attempt=0):
+def select(store, selector, matches, *, refine=None, attempt=0, campaign_key=None):
     """Cache only stable membership. Re-evaluate caller-specific facts every time."""
     def selected(snapshot):
         return refine is None or refine(snapshot)
@@ -88,6 +89,15 @@ def select(store, selector, matches, *, refine=None, attempt=0):
     row = projection_store.read_row(store, identity)
     cached = row.get('selection')
     valid = _valid_cache(cached, selector)
+
+    if valid and campaign_key is not None:
+        # This projection contains only revision-bound routing hints. The
+        # selected snapshot must still pass the exact caller predicate.
+        keys = cached.get('campaign_keys')
+        valid = (isinstance(keys, dict) and set(keys) == set(cached['matches'])
+                 and all(isinstance(key, str) and len(key) == 64
+                         and all(c in '0123456789abcdef' for c in key)
+                         for key in keys.values()))
 
     generation_at = getattr(store, 'generation', None)
     delta_at = getattr(store, 'domain_bindings_since', None)
@@ -142,16 +152,21 @@ def select(store, selector, matches, *, refine=None, attempt=0):
         raise ValueError('session selection exceeds bounded index')
 
     candidates = set(cached.get('matches', [])) & set(heads) if valid else set()
+    keys = {sid: cached['campaign_keys'][sid] for sid in candidates} if campaign_key is not None else {}
     result = []
     for sid, sequence in heads.items():
-        if not valid or old.get(sid) != sequence or sid in candidates:
+        possible = sid in candidates and (campaign_key is None or keys[sid] == campaign_key)
+        if not valid or old.get(sid) != sequence or possible:
             snapshot = store.load_snapshot(sid) or {}
             if matches(snapshot):
                 candidates.add(sid)
+                if campaign_key is not None:
+                    keys[sid] = digest_hex((snapshot.get('campaign') or {}).get('identity'), length=64)
                 if selected(snapshot):
                     result.append(sid)
             else:
                 candidates.discard(sid)
+                keys.pop(sid, None)
 
     if incremental:
         cache_generation = observed_generation
@@ -167,11 +182,14 @@ def select(store, selector, matches, *, refine=None, attempt=0):
         'heads': heads,
         'matches': sorted(candidates),
     }
+    if campaign_key is not None:
+        material['campaign_keys'] = keys
     current = dict(material, identity=digest_hex(material, length=64))
 
     selection_changed = (
         not valid
         or heads != old
+        or (campaign_key is not None and keys != cached.get('campaign_keys'))
         or sorted(candidates) != cached.get('matches', [])
     )
     cursor_refresh_due = (
@@ -188,5 +206,6 @@ def select(store, selector, matches, *, refine=None, attempt=0):
         except projection_store.ProjectionConflict:
             if attempt >= 3:
                 raise ValueError('session selection index advanced repeatedly; retry entry')
-            return select(store, selector, matches, refine=refine, attempt=attempt + 1)
+            return select(store, selector, matches, refine=refine, attempt=attempt + 1,
+                          campaign_key=campaign_key)
     return sorted(result)
