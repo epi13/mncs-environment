@@ -387,3 +387,6 @@ verified outcomes and useful work remain separate. See the
 [measured evidence](docs/DEMAND_OBSERVATION_EVIDENCE.md).
 
 See [native test receipt binding](docs/native-test-receipts.md) for compiler-backed evidence capture and prior receipt checks.
+
+[Native pressure reconciliation](docs/pressure-sync.md) compares session
+source pins with the Commons observation heads and generated repository view.

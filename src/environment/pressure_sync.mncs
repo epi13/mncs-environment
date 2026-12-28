@@ -1,0 +1,107 @@
+mncs 0.19;
+module mncs.environment.pressure_sync.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.std.hex.v1 as hex;
+
+record Source {
+    repository: [byte; up_to 128],
+    identity: [byte; up_to 128],
+    path: [byte; up_to 512],
+    revision: [byte; up_to 40],
+    sha256: [byte; up_to 64]
+}
+record Observation {
+    source: Source,
+    pressure: [byte; up_to 128],
+    accepted: bool
+}
+record Authority {
+    schema_version: [byte; up_to 64],
+    revision: [byte; up_to 40],
+    observations: [Observation; up_to 128],
+    visible: [[byte; up_to 128]; up_to 256]
+}
+record Inventory {
+    schema_version: [byte; up_to 64],
+    sources: [Source; up_to 128]
+}
+record Plan {
+    schema_version: [byte; up_to 64],
+    commons_revision: [byte; up_to 40],
+    sources: [Source; up_to 128],
+    decisions: [u64; 128],
+    current: u64
+}
+
+fn same_key(a: Source, b: Source) -> (result: bool) {
+    return a.repository == b.repository && a.identity == b.identity && a.path == b.path;
+}
+
+fn valid(s: Source) -> (result: bool) {
+    return s.repository.len > 0 && s.identity.len > 0 && s.path.len > 0
+        && s.revision.len == 40 && hex.is_valid_hex(s.revision)
+        && s.sha256.len == 64 && hex.is_valid_hex(s.sha256);
+}
+
+// Only a unique head per source key can suppress submission.
+// 0 current, 1 missing, 2 stale, 3 rejected, 4 view missing, 5 conflicting.
+fn decide(s: Source, a: Authority) -> (result: u64) {
+    iterate i over a.observations carrying found: u64 = 1 {
+        let o: Observation = a.observations[i];
+        if same_key(s, o.source) && found != 1 { return 5; }
+        next found = match_head(s, o, a.visible, found);
+    }
+    return found;
+}
+
+fn classify(s: Source, o: Observation, visible: [[byte; up_to 128]; up_to 256]) -> (result: u64) {
+    if !o.accepted { return 3; }
+    if o.source.revision != s.revision || o.source.sha256 != s.sha256 { return 2; }
+    if o.pressure.len == 0 { return 4; }
+    iterate i over visible carrying seen: u64 = 0 {
+        if visible[i] == o.pressure && seen != 0 { return 5; }
+        next seen = select(visible[i] == o.pressure, 1, seen);
+    }
+    return select(seen == 1, 0, 4);
+}
+
+fn run(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability snapshot
+    effect structured_read authorized_by snapshot
+    effect structured_write authorized_by snapshot
+{
+    if !app.context_is_bounded(ctx) || ctx.argv_count != 3
+        || ctx.argv[0] == ctx.argv[2] || ctx.argv[1] == ctx.argv[2] {
+        return app.failure([97,114,103,115], 2);
+    }
+    let inv: Inventory = structured_read(ctx.argv[0], [109,110,99,115,46,112,114,101,115,115,117,114,101,115,47,49]);
+    let a: Authority = structured_read(ctx.argv[1], [109,110,99,115,46,99,111,109,109,111,110,115,47,49]);
+    if inv.sources.len == 0 || a.revision.len != 40 || !hex.is_valid_hex(a.revision) {
+        return app.failure([105,110,118,97,108,105,100], 3);
+    }
+    let schema: [byte; up_to 64] = [109,110,99,115,46,112,108,97,110,47,49];
+    let initial: Plan = Plan { schema_version: schema, commons_revision: a.revision,
+        sources: inv.sources, decisions: [6; 128], current: 0 };
+    iterate i over inv.sources carrying plan: Plan = initial {
+        let s: Source = inv.sources[i];
+        if !valid(s) { return app.failure([115,111,117,114,99,101], 3); }
+        iterate j over inv.sources carrying duplicate: bool = false {
+            next duplicate = duplicate || (j < i && same_key(s, inv.sources[j]));
+        }
+        if duplicate { return app.failure([100,117,112,108,105,99,97,116,101], 3); }
+        let d: u64 = decide(s, a);
+        next plan = Plan { ..plan, decisions: replace(plan.decisions, i, d),
+            current: plan.current + select(d == 0, 1, 0) };
+    }
+    if structured_write(ctx.argv[2], schema, plan) == 0 {
+        return app.failure([119,114,105,116,101], 4);
+    }
+    if plan.current != inv.sources.len { return app.failure([112,101,110,100,105,110,103], 5); }
+    return app.success([99,117,114,114,101,110,116]);
+}
+
+fn match_head(s: Source, o: Observation, visible: [[byte; up_to 128]; up_to 256], prior: u64) -> (result: u64) {
+    if !same_key(s, o.source) { return prior; }
+    return classify(s, o, visible);
+}

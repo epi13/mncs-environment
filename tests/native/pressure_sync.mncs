@@ -1,0 +1,43 @@
+mncs 0.19;
+module mncs.environment.tests.pressure_sync;
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.environment.pressure_sync.v1 as sync;
+
+fn source() -> (result: sync.Source) {
+    return sync.Source { repository: [97], identity: [98], path: [99], revision: [97; 40], sha256: [98; 64] };
+}
+fn observation() -> (result: sync.Observation) {
+    return sync.Observation { source: source(), pressure: [112], accepted: true };
+}
+fn authority() -> (result: sync.Authority) {
+    return sync.Authority { schema_version: [], revision: [99; 40], observations: [observation()], visible: [[112]] };
+}
+
+test exact_repository_and_path() -> (result: TestResult) {
+    let s: sync.Source = source();
+    let a: sync.Authority = authority();
+    let ok: bool = sync.valid(s) && sync.decide(s, a) == 0
+        && sync.decide(sync.Source { ..s, repository: [120] }, a) == 1
+        && sync.decide(sync.Source { ..s, path: [120] }, a) == 1
+        && sync.decide(sync.Source { ..s, identity: [120] }, a) == 1;
+    return from_assertion(equals_bool(true, ok, 50201));
+}
+test content_and_revision() -> (result: TestResult) {
+    let s: sync.Source = source();
+    let a: sync.Authority = authority();
+    let ok: bool = sync.decide(sync.Source { ..s, revision: [100; 40] }, a) == 2
+        && sync.decide(sync.Source { ..s, sha256: [100; 64] }, a) == 2
+        && !sync.valid(sync.Source { ..s, sha256: [120; 64] })
+        && !sync.valid(sync.Source { ..s, revision: [] });
+    return from_assertion(equals_bool(true, ok, 50202));
+}
+test rejection_and_view_consistency() -> (result: TestResult) {
+    let a: sync.Authority = authority();
+    let o: sync.Observation = observation();
+    let ok: bool = sync.decide(source(), sync.Authority { ..a, observations: [sync.Observation { ..o, accepted: false }] }) == 3
+        && sync.decide(source(), sync.Authority { ..a, visible: [] }) == 4
+        && sync.decide(source(), sync.Authority { ..a, visible: [[112], [112]] }) == 5
+        && sync.decide(source(), sync.Authority { ..a, observations: [o, o] }) == 5;
+    return from_assertion(equals_bool(true, ok, 50203));
+}
