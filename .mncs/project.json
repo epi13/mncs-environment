@@ -1,10 +1,10 @@
 {
   "schema_version": "mncs-family.repository-manifest/v0alpha1",
   "repository": "mncs-environment",
-  "revision": 15,
+  "revision": 16,
   "manifest_location": "in-repository",
   "authority": {
-    "note": "mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration."
+    "note": "mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration. Binary mncs-env contracts require the installed operational provider. The repository launcher is bin/mncs-env."
   },
   "contracts": {
     "provides": [
@@ -103,6 +103,42 @@
         },
         "stability": "experimental",
         "output_scope": "bounded page from immutable campaign evidence history and delivery state for the authorized Environment session; includes the on-demand environmental_capability projection with verified observations, pressure hypotheses, and implementation-verification-follow-up links when response budget permits; evidence offsets expose other pages"
+      },
+      {
+        "contract": "environment-session",
+        "version": "1",
+        "stability": "experimental",
+        "kind": "native-policy",
+        "fingerprint_sources": [
+          "src/environment/",
+          "native/",
+          "bin/",
+          "applications/"
+        ]
+      },
+      {
+        "contract": "environment-capabilities",
+        "version": "1",
+        "stability": "experimental",
+        "kind": "native-policy",
+        "fingerprint_sources": [
+          "src/environment/",
+          "native/",
+          "bin/",
+          "applications/"
+        ]
+      },
+      {
+        "contract": "environment-binding-cache",
+        "version": "1",
+        "stability": "experimental",
+        "kind": "native-policy",
+        "fingerprint_sources": [
+          "src/environment/",
+          "native/",
+          "bin/",
+          "applications/"
+        ]
       }
     ],
     "consumes": [
@@ -114,8 +150,7 @@
         "required": false,
         "scope": "workspace-read-only semantic rendering for selected repository projections",
         "evidence_refs": [
-          ".mncs/projections.json",
-          "mncs_env/projections.py"
+          ".mncs/projections.json"
         ]
       },
       {
@@ -124,54 +159,35 @@
           "op": "any"
         },
         "required": false,
-        "scope": "workspace-read-only structure diagnostics for projection coherence",
-        "evidence_refs": [
-          "mncs_env/structure.py",
-          "mncs_env/projections.py"
-        ]
+        "scope": "workspace-read-only structure diagnostics for projection coherence"
       },
       {
         "contract": "mncs-store.persistent-object",
         "envelope": {
           "op": "any"
         },
-        "required": true,
-        "evidence_refs": [
-          "mncs_env/store_backend.py",
-          "mncs_env/session_store.py"
-        ]
+        "required": true
       },
       {
         "contract": "mncs-store.projection-state",
         "envelope": {
           "op": "any"
         },
-        "required": true,
-        "evidence_refs": [
-          "mncs_env/projection_store.py",
-          "mncs_env/store_backend.py"
-        ]
+        "required": true
       },
       {
         "contract": "mncs-store.commit-feed",
         "envelope": {
           "op": "any"
         },
-        "required": true,
-        "evidence_refs": [
-          "mncs_env/sources.py",
-          "mncs_env/store_backend.py"
-        ]
+        "required": true
       },
       {
         "contract": "mncs-commons.family-change",
         "envelope": {
           "op": "any"
         },
-        "required": false,
-        "evidence_refs": [
-          "mncs_env/family.py"
-        ]
+        "required": false
       },
       {
         "contract": "mncs-language-service.semantic-query",
@@ -179,11 +195,7 @@
           "op": "any"
         },
         "required": false,
-        "scope": "declared semantic workspaces",
-        "evidence_refs": [
-          "mncs_env/family.py",
-          "mncs_env/semantics.py"
-        ]
+        "scope": "declared semantic workspaces"
       },
       {
         "contract": "mncs-automation.coherence-routing",
@@ -192,7 +204,6 @@
         },
         "required": false,
         "evidence_refs": [
-          "mncs_env/coherence.py",
           ".mncs/coherence-passes.json"
         ]
       },
@@ -202,10 +213,7 @@
           "op": "any"
         },
         "required": false,
-        "scope": "workspace-read-only native planning for projection reconciliation",
-        "evidence_refs": [
-          "mncs_env/projections.py"
-        ]
+        "scope": "workspace-read-only native planning for projection reconciliation"
       },
       {
         "contract": "mncs-store.binding-observation",
@@ -213,137 +221,103 @@
         "envelope": {
           "op": "any"
         },
-        "evidence_refs": [
-          "mncs_env/sources.py",
-          "mncs_env/store_backend.py"
-        ],
         "scope": "bounded replay; older providers retain verified object projection fallback"
       }
     ],
     "tests": [
       {
-        "test": "environment-session-workspace",
-        "covers": [
-          "environment-session",
-          "workspace-discovery"
-        ],
-        "obligation": "self",
-        "command": {
-          "argv": [
-            "mncs-gen10",
-            "test",
-            "tests/native/session_workspace_tests.mncs",
-            "--library",
-            "src",
-            "--library",
-            "../mncs-stdlib/library",
-            "--library",
-            "../mncs-test/native",
-            "--step-budget",
-            "20000000",
-            "--format",
-            "text"
-          ],
-          "timeout_seconds": 300
-        }
-      },
-      {
-        "test": "environment-claims-rights",
-        "covers": [
-          "environment-session",
-          "environment-capabilities"
-        ],
-        "obligation": "self",
-        "command": {
-          "argv": [
-            "mncs-gen10",
-            "test",
-            "tests/native/claims_rights_tests.mncs",
-            "--library",
-            "src",
-            "--library",
-            "../mncs-test/native",
-            "--step-budget",
-            "20000000",
-            "--format",
-            "text"
-          ],
-          "timeout_seconds": 300
-        }
-      },
-      {
-        "test": "environment-ambience",
+        "test": "ambience-tests",
         "covers": [
           "workspace-readiness"
         ],
         "obligation": "self",
         "command": {
           "argv": [
-            "mncs-gen10",
-            "test",
-            "tests/native/ambience_tests.mncs",
-            "--library",
-            "src",
-            "--library",
-            "../mncs-test/native",
+            "bin/mncs-env",
+            "ambience-tests",
             "--step-budget",
-            "20000000",
+            "128000000",
             "--format",
-            "text"
+            "json"
           ],
-          "timeout_seconds": 300
+          "timeout_seconds": 900
         }
       },
       {
-        "test": "environment-demand",
+        "test": "binding-cache-tests",
+        "covers": [
+          "environment-binding-cache"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-env",
+            "binding-cache-tests",
+            "--step-budget",
+            "128000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 900
+        }
+      },
+      {
+        "test": "claims-rights-tests",
+        "covers": [
+          "environment-session",
+          "environment-capabilities"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-env",
+            "claims-rights-tests",
+            "--step-budget",
+            "128000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 900
+        }
+      },
+      {
+        "test": "demand-tests",
         "covers": [
           "environment-capabilities"
         ],
         "obligation": "self",
         "command": {
           "argv": [
-            "mncs-gen10",
-            "test",
-            "tests/native/demand.mncs",
-            "--library",
-            "native",
-            "--library",
-            "../mncs-stdlib/library",
-            "--library",
-            "../mncs-test/native",
+            "bin/mncs-env",
+            "demand-tests",
             "--step-budget",
-            "20000000",
+            "128000000",
             "--format",
-            "text"
+            "json"
           ],
-          "timeout_seconds": 300
+          "timeout_seconds": 900
         }
       },
       {
-        "test": "environment-github-lifecycle",
+        "test": "github-lifecycle-tests",
         "covers": [
           "environment-session"
         ],
         "obligation": "self",
         "command": {
           "argv": [
-            "mncs-gen10",
-            "test",
-            "tests/native/github_lifecycle_tests.mncs",
-            "--library",
-            "src",
-            "--library",
-            "../mncs-test/native",
+            "bin/mncs-env",
+            "github-lifecycle-tests",
             "--step-budget",
-            "20000000",
+            "128000000",
             "--format",
-            "text"
+            "json"
           ],
-          "timeout_seconds": 300
+          "timeout_seconds": 900
         }
       },
       {
-        "test": "environment-live-ops",
+        "test": "live-ops-tests",
         "covers": [
           "environment-session",
           "workspace-readiness"
@@ -351,32 +325,18 @@
         "obligation": "self",
         "command": {
           "argv": [
-            "mncs-gen10",
-            "run-app",
-            "apps/platform-verify.json",
-            "--no-cache",
-            "--library",
-            "../mncs-stdlib/library",
-            "--grant-process",
-            "git=git",
-            "--grant-process",
-            "compiler=mncs-gen10",
+            "bin/mncs-env",
+            "live-ops-tests",
             "--step-budget",
-            "20000000",
-            "--",
-            "live-ops"
+            "128000000",
+            "--format",
+            "json"
           ],
-          "timeout_seconds": 300
-        },
-        "invalidation_dependencies": [
-          "apps/platform-verify.json",
-          "src/environment/platform_checkout.mncs",
-          "programs/platform_verify.mncs",
-          "tests/native/live_ops_tests.mncs"
-        ]
+          "timeout_seconds": 900
+        }
       },
       {
-        "test": "environment-orchestrator-integration",
+        "test": "orchestrator-integration-tests",
         "covers": [
           "environment-capabilities",
           "workspace-discovery",
@@ -385,78 +345,69 @@
         "obligation": "self",
         "command": {
           "argv": [
-            "mncs-gen10",
-            "run-app",
-            "apps/platform-verify.json",
-            "--no-cache",
-            "--library",
-            "../mncs-stdlib/library",
-            "--grant-process",
-            "git=git",
-            "--grant-process",
-            "compiler=mncs-gen10",
+            "bin/mncs-env",
+            "orchestrator-integration-tests",
             "--step-budget",
-            "20000000",
-            "--",
-            "orchestrator"
+            "128000000",
+            "--format",
+            "json"
           ],
-          "timeout_seconds": 300
-        },
-        "invalidation_dependencies": [
-          "apps/platform-verify.json",
-          "src/environment/platform_checkout.mncs",
-          "programs/platform_verify.mncs",
-          "tests/native/orchestrator_integration_tests.mncs"
-        ]
+          "timeout_seconds": 900
+        }
       },
       {
-        "test": "environment-pressure-sync",
+        "test": "pressure-sync-tests",
         "covers": [
           "workspace-readiness"
         ],
         "obligation": "self",
         "command": {
           "argv": [
-            "mncs-gen10",
-            "test",
-            "tests/native/pressure_sync.mncs",
-            "--library",
-            "src",
-            "--library",
-            "../mncs-stdlib/library",
-            "--library",
-            "../mncs-test/native",
+            "bin/mncs-env",
+            "pressure-sync-tests",
             "--step-budget",
-            "20000000",
+            "128000000",
             "--format",
-            "text"
+            "json"
           ],
-          "timeout_seconds": 300
+          "timeout_seconds": 900
         }
       },
       {
-        "test": "environment-test-receipts",
+        "test": "session-workspace-tests",
+        "covers": [
+          "environment-session",
+          "workspace-discovery"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-env",
+            "session-workspace-tests",
+            "--step-budget",
+            "128000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 900
+        }
+      },
+      {
+        "test": "test-receipts-tests",
         "covers": [
           "environment-capabilities"
         ],
         "obligation": "self",
         "command": {
           "argv": [
-            "mncs-gen10",
-            "test",
-            "tests/native/test_receipts.mncs",
-            "--library",
-            "src",
-            "--library",
-            "../mncs-stdlib/library",
-            "--library",
-            "../mncs-test/native",
+            "bin/mncs-env",
+            "test-receipts-tests",
             "--step-budget",
-            "20000000",
+            "128000000",
             "--format",
-            "text"
+            "json"
           ],
-          "timeout_seconds": 300
+          "timeout_seconds": 900
         }
       }
     ]

@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'native/phase1-environment-*']
   pull_request:
   workflow_dispatch:
 
@@ -14,223 +14,76 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Historical compatibility replay of run 51264931291. The host tests
-  # and providers were retired. Current source is gated by native-entry.
-  store-runtime:
-    name: Build Store runtime
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          repository: epi13/mncs-language
-          ref: 91d938825801e38822c253f51b067cc4171cb80d
-          path: mncs-language
-      - uses: dtolnay/rust-toolchain@stable
-      - name: Build the selected CLI and retained embed library
-        run: cargo build --manifest-path mncs-language/Cargo.toml --release --package mncs-cli --package mncs-embed
-      - uses: actions/upload-artifact@v4
-        with:
-          name: mncs-language-store-runtime
-          path: |
-            mncs-language/target/release/mncs
-            mncs-language/target/release/libmncs_embed.so
-          if-no-files-found: error
-          retention-days: 1
-
-  tests:
-    name: Tests (Python ${{ matrix.python-version }})
-    needs: store-runtime
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ["3.11", "3.12", "3.13"]
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: 9c7e6f5ea5ffb64c64abfe20b79ad6d999fce3e0
-          path: mncs-environment
-      - name: Check out required workspace providers
-        uses: actions/checkout@v7
-        with:
-          repository: epi13/mncs-language
-          ref: 91d938825801e38822c253f51b067cc4171cb80d
-          path: mncs-language
-      - name: Check out compiler declarations
-        uses: actions/checkout@v7
-        with:
-          repository: epi13/mncs-compiler
-          ref: b33b101fdb286fb14143aef0f78253d0dac47684
-          path: mncs-compiler
-      - name: Check out Store provider
-        uses: actions/checkout@v7
-        with:
-          repository: epi13/mncs-store
-          ref: aba18d72105329c7f81f977e30ee5b1e80735af8
-          path: mncs-store
-      - name: Check out Rights and Provenance provider
-        uses: actions/checkout@v7
-        with:
-          repository: epi13/mncs-rights-provenance
-          ref: eea155a425b90012ab2c4801562bfa7424aa7856
-          path: mncs-rights-provenance
-      - name: Check out Test provider
-        uses: actions/checkout@v7
-        with:
-          repository: epi13/mncs-test
-          ref: 39304e66be28951cdd1b753389739911607ac933
-          path: mncs-test
-      - name: Check out Standard Library provider
-        uses: actions/checkout@v7
-        with:
-          repository: epi13/mncs-stdlib
-          ref: 7f1d3bae9ab676c45b73811cdb2e5827658c69ff
-          path: mncs-stdlib
-      - uses: actions/download-artifact@v4
-        with:
-          name: mncs-language-store-runtime
-          path: ${{ github.workspace }}/mncs-language/target/release
-      - name: Verify the retained runtime artifact
-        run: |
-          chmod u+x "$GITHUB_WORKSPACE/mncs-language/target/release/mncs"
-          test -x "$GITHUB_WORKSPACE/mncs-language/target/release/mncs"
-          test -s "$GITHUB_WORKSPACE/mncs-language/target/release/libmncs_embed.so"
-          "$GITHUB_WORKSPACE/mncs-language/target/release/mncs" --version
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Install test dependencies
-        run: python -m pip install pytest jsonschema
-      - name: Run unit and integration tests
-        working-directory: mncs-environment
-        env:
-          PYTHONPATH: ${{ github.workspace }}/mncs-environment:${{ github.workspace }}/mncs-rights-provenance/src
-          MNCS_STORE_PYTHON: ${{ github.workspace }}/mncs-store/python
-          MNCS_TEST_FAMILY: ${{ github.workspace }}
-          MNCS_LANGUAGE_ROOT: ${{ github.workspace }}/mncs-language
-          MNCS_BIN: ${{ github.workspace }}/mncs-language/target/release/mncs
-          MNCS_EMBED_LIB: ${{ github.workspace }}/mncs-language/target/release/libmncs_embed.so
-          MNCS_STDLIB_ROOT: ${{ github.workspace }}/mncs-stdlib
-        run: python -m pytest tests/ -q
-
-  proofs:
-    name: Environment proofs
-    needs: tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      MNCS_STORE_PYTHON: ${{ github.workspace }}/mncs-store/python
-      MNCS_LANGUAGE_ROOT: ${{ github.workspace }}/mncs-language
-      MNCS_BIN: ${{ github.workspace }}/mncs-language/target/release/mncs
-      MNCS_EMBED_LIB: ${{ github.workspace }}/mncs-language/target/release/libmncs_embed.so
-      MNCS_STDLIB_ROOT: ${{ github.workspace }}/mncs-stdlib
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: 9c7e6f5ea5ffb64c64abfe20b79ad6d999fce3e0
-          path: mncs-environment
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-      - name: Check out proof providers
-        run: |
-          git init -q mncs-atlas
-          git -C mncs-atlas fetch -q --depth 1 https://github.com/epi13/mncs-atlas.git 02988e016c5fd20d0bacbb1b3b48751ca1bbc90e
-          git -C mncs-atlas checkout -q --detach FETCH_HEAD
-          git init -q mncs-language
-          git -C mncs-language fetch -q --depth 1 https://github.com/epi13/mncs-language.git 91d938825801e38822c253f51b067cc4171cb80d
-          git -C mncs-language checkout -q --detach FETCH_HEAD
-          git init -q mncs-store
-          git -C mncs-store fetch -q --depth 1 https://github.com/epi13/mncs-store.git aba18d72105329c7f81f977e30ee5b1e80735af8
-          git -C mncs-store checkout -q --detach FETCH_HEAD
-          git init -q mncs-stdlib
-          git -C mncs-stdlib fetch -q --depth 1 https://github.com/epi13/mncs-stdlib.git 7f1d3bae9ab676c45b73811cdb2e5827658c69ff
-          git -C mncs-stdlib checkout -q --detach FETCH_HEAD
-          test -f "$GITHUB_WORKSPACE/mncs-store/python/mncs_store/__init__.py"
-          test -d "$GITHUB_WORKSPACE/mncs-stdlib/library"
-      - uses: actions/download-artifact@v4
-        with:
-          name: mncs-language-store-runtime
-          path: ${{ github.workspace }}/mncs-language/target/release
-      - name: Verify the retained runtime artifact
-        run: |
-          chmod u+x "$MNCS_BIN"
-          test -x "$MNCS_BIN"
-          test -s "$MNCS_EMBED_LIB"
-          "$MNCS_BIN" --version
-      - name: Run vertical provider proof
-        working-directory: mncs-environment
-        run: python scripts/vertical_proof.py
-      - name: Run campaign lifecycle proofs
-        working-directory: mncs-environment
-        run: python scripts/campaign_proofs.py
-
   native-entry:
     name: Current native Environment and Atlas handoff
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: environment
     steps:
       - uses: actions/checkout@v4
         with:
+          path: environment
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: epi13/mncs-language
           ref: f06513c35583ab74258b360ca4a903d9b487f14f
-          path: deps/language
+          path: bootstrap
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: epi13/mncs-atlas
           ref: 2d2fbd1f88910aed622a8f1252257691628d395c
-          path: deps/atlas
+          path: mncs-atlas
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: epi13/mncs-platform
           ref: 88eb5e0a4eff993bc3155d1f0c5c8b3521c85a91
-          path: deps/platform
+          path: mncs-platform
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: epi13/mncs-doc
           ref: 4258b9c18ea2e6ab67786754e9aecb9857ea816c
-          path: deps/doc
+          path: mncs-doc
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: epi13/mncs-vm
           ref: 0fd248adf89c1f1724cd372b4bab0ae21092affd
-          path: deps/vm
+          path: mncs-vm
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: epi13/mncs-stdlib
           ref: 90eaa0c5a94355ab7f3ecaf46c0f93c79d62e4b0
-          path: deps/stdlib
+          path: mncs-stdlib
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
           repository: epi13/mncs-test
           ref: 3fa0a10dd527fcb9419b9781f5d2304b95ed991c
-          path: deps/test
+          path: mncs-test
           persist-credentials: false
-      - run: cargo build --locked --manifest-path deps/language/Cargo.toml -p mncs-cli
+      - run: cargo build --locked --manifest-path ../bootstrap/Cargo.toml -p mncs-cli
+      - name: Prepare native launcher and check the source boundary
+        run: |
+          ln -s mncs ../bootstrap/target/debug/mncs-gen10
+          echo "$(realpath ../bootstrap/target/debug)" >> "$GITHUB_PATH"
+          test -z "$(git ls-files '*.py' '*.sh' '*.rs' '*.sc' pyproject.toml)"
       - name: Reject short pressure argument lists before reading snapshots
         run: |
           set -euo pipefail
-          cli="$PWD/deps/language/target/debug/mncs"
+          cli="$PWD/../bootstrap/target/debug/mncs"
           root=$(mktemp -d)
-          mkdir -p "$root/env/native-applications" "$root/env/src/environment"
-          cp native-applications/pressure-sync.json "$root/env/native-applications/"
-          cp src/environment/pressure_sync.mncs "$root/env/src/environment/"
-          ln -s "$PWD/deps/stdlib" "$root/mncs-stdlib"
-          cd "$root/env"
+          launcher="$PWD/bin/mncs-env"
+          cd "$root"
           reject() {
             local code=0
-            "$cli" run-app native-applications/pressure-sync.json --grant-structured snapshot -- "$@" >out 2>err || code=$?
+            "$launcher" pressure-sync "$@" >out 2>err || code=$?
             test "$code" = 2
             test "$(cat err)" = args
             test ! -s out
@@ -244,19 +97,22 @@ jobs:
       - name: Run all native suites and cold Atlas entry
         run: |
           set -euo pipefail
-          cli="$PWD/deps/language/target/debug/mncs"
+          cli="$PWD/../bootstrap/target/debug/mncs"
           root=$(mktemp -d)
           mkdir -p "$root/store"
-          libs=(--library src --library native --library deps/platform/src --library deps/stdlib/library --library deps/test/native)
-          for suite in tests/native/*.mncs; do
-            "$cli" test "$suite" "${libs[@]}" --library deps/vm/src --step-budget 20000000 --format json > "$root/result"
-            jq -e '.verdict=="PASS" and .summary.passed>0 and .summary.passed==.selection.available_test_count' "$root/result"
-          done
+          libs=(--library src --library native --library ../mncs-platform/src --library ../mncs-stdlib/library --library ../mncs-test/native)
+          if bin/mncs-env unknown; then exit 1; fi
+          mkdir -p target/receipts
+          while read -ra cmd; do
+            "${cmd[@]}" </dev/null > "target/receipts/${cmd[1]}.json"
+          done < <(jq -r '.contracts.tests[].command.argv|@tsv' .mncs/project.json)
+          test "$(find tests/native -name '*.mncs' | wc -l)" -eq 10
+          jq -se 'length==10 and ([.[].summary.passed]|add)==42 and all(.[];.verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*.json
           # Exercise the plain CLI in a separate, disposable workspace.
           mkdir "$root/plain"
           printf '{}' > "$root/plain/project.json"
           plain_entry() {
-            "$cli" run-app apps/mncs-env-live.json --library deps/atlas/src "${libs[@]}" --library deps/doc/native --step-budget 80000000 --grant-fs "fs_root=$root/plain" -- enter
+            bin/mncs-env live --grant-fs "fs_root=$root/plain" -- enter
           }
           printf 'foreign' > "$root/plain/env-session.dat.tmp"
           if plain_entry > "$root/refusal"; then exit 1; else test "$?" = 3; fi
@@ -272,11 +128,11 @@ jobs:
           if plain_entry > "$root/refusal"; then exit 1; else test "$?" = 3; fi
           jq -e '.error=="session_invalid"' "$root/refusal"
           test "$(cat "$root/plain/env-session.dat")" = BAD
-          cp deps/atlas/site/journal-events/{HEAD,je-*.json} deps/atlas/.mncs/project.json "$root/store/"
-          libs+=(--library deps/doc/native --step-budget 80000000 --grant-fs "fs_root=$root/store")
-          "$cli" run-app deps/atlas/apps/atlas.json "${libs[@]}" -- migrate
+          cp ../mncs-atlas/site/journal-events/{HEAD,je-*.json} ../mncs-atlas/.mncs/project.json "$root/store/"
+          libs+=(--library ../mncs-doc/native --step-budget 80000000 --grant-fs "fs_root=$root/store")
+          "$cli" run-app ../mncs-atlas/apps/atlas.json "${libs[@]}" -- migrate
           run_env() {
-            "$cli" run-app apps/mncs-env-live.json --library deps/atlas/src "${libs[@]}" -- "$@"
+            bin/mncs-env live --grant-fs "fs_root=$root/store" -- "$@"
           }
           run_env enter > "$root/packet"
           grep -Fq je-17ba8957e1a2 "$root/packet"
@@ -296,24 +152,3 @@ jobs:
           test ! -e "$root/store/atlas-journal.log"
           truncate -s 1 "$root/store/atlas.commit"
           if run_env knowledge; then exit 1; else test "$?" = 6; fi
-
-  operational-admission:
-    name: Verify operational admission against pinned compatibility source
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: f20c5337dcfd226a127d73a3c65266e19b638266
-          persist-credentials: false
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.13'
-      - run: python -m pip install 'pytest>=8,<10' jsonschema
-      - name: Check projection admission, campaign selection and exact-generation updates
-        run: |
-          python -m pytest -q tests/test_entry_contention.py tests/test_entry_runtime_cost.py tests/test_entry_checkout_cost.py tests/test_native_process_runtime.py tests/test_semantic_projections.py tests/test_selection.py \
-            tests/test_store_session_lookup.py::test_successive_local_binding_extensions_match_canonical_rebuilds \
-            tests/test_store_session_lookup.py::test_only_proven_single_commits_extend_same_handle_directory \
-            tests/test_store_session_lookup.py::test_exact_claim_batch_directory_matches_canonical_rebuild \
-            tests/test_store_session_lookup.py::test_batch_directory_falls_back_without_exact_proof

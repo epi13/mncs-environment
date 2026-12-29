@@ -29,8 +29,10 @@ Read, in order:
 6. `rfcs/0002-built-boundaries.md`
 7. `docs/DEVELOPMENT.md`
 
-Verify behavior with `python3 -m pytest tests/ -q` and
-`python3 scripts/vertical_proof.py` before changing contracts.
+Run the native entry commands in README.md before changing contracts.
+Use the disposable workspace checks in .github/workflows/ci.yml for live
+entry, pressure-argument refusal and Atlas recovery. The operational
+provider has a separate release and requires independent qualification.
 
 ## Architectural test
 

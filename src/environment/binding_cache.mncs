@@ -1,0 +1,24 @@
+mncs 0.19;
+module mncs.environment.binding_cache.v1;
+
+// Store owns commit outcomes. Environment may reuse its directory only while
+// the writer, current handle and cached base still agree under the cache lock.
+record Receipt { committed: bool, expected: u64, observed: u64, generation: u64 }
+
+fn exact(r: Receipt, base: u64) -> (result: bool) {
+    return base != 18446744073709551615 && r.committed && r.expected == base
+        && r.observed == base && r.generation == base +% 1;
+}
+
+fn can_extend(base: u64, same_writer: bool, same_cache: bool, base_present: bool,
+    next_present: bool, object_count: u64, batch: Receipt,
+    commits: [Receipt; up_to 256]) -> (result: bool) {
+    if !same_writer || !same_cache || !base_present || next_present
+        || object_count == 0 || commits.len != object_count || !exact(batch, base) {
+        return false;
+    }
+    iterate i over commits carrying valid: bool = true {
+        next valid = valid && exact(commits[i], base);
+    }
+    return valid;
+}

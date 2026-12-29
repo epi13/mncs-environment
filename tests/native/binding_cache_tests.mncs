@@ -1,0 +1,37 @@
+mncs 0.19;
+module mncs.environment.tests.binding_cache;
+use mncs.environment.binding_cache.v1 as cache;
+use mncs.test.assertions;
+use mncs.test.suite;
+
+fn receipt() -> (result: cache.Receipt) {
+    return cache.Receipt { committed: true, expected: 4, observed: 4, generation: 5 };
+}
+
+test exact_same_handle_commit_or_batch() -> (result: TestResult) {
+    let r: cache.Receipt = receipt();
+    return from_assertion(equals_bool(
+        cache.can_extend(4,true,true,true,false,1,r,[r])
+        && cache.can_extend(4,true,true,true,false,2,r,[r,r]), true, 1));
+}
+
+test duplicate_partial_stale_and_external_require_rebuild() -> (result: TestResult) {
+    let r: cache.Receipt = receipt();
+    let dup: cache.Receipt = cache.Receipt { committed: false, expected: 4, observed: 4, generation: 5 };
+    let stale: cache.Receipt = cache.Receipt { committed: true, expected: 4, observed: 3, generation: 5 };
+    return from_assertion(equals_bool(
+        cache.can_extend(4,true,true,true,false,1,dup,[r])
+        || cache.can_extend(4,true,true,true,false,2,r,[r])
+        || cache.can_extend(4,true,true,true,false,2,r,[r,stale])
+        || cache.can_extend(3,true,true,true,false,1,r,[r])
+        || cache.can_extend(4,true,true,true,false,0,r,[]), false, 2));
+}
+
+test changed_handle_and_cache_races_require_rebuild() -> (result: TestResult) {
+    let r: cache.Receipt = receipt();
+    return from_assertion(equals_bool(
+        cache.can_extend(4,false,true,true,false,1,r,[r])
+        || cache.can_extend(4,true,false,true,false,1,r,[r])
+        || cache.can_extend(4,true,true,false,false,1,r,[r])
+        || cache.can_extend(4,true,true,true,true,1,r,[r]), false, 3));
+}

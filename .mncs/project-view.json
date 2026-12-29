@@ -95,6 +95,42 @@
       "output_scope": "bounded page from immutable campaign evidence history and delivery state for the authorized Environment session; includes the on-demand environmental_capability projection with verified observations, pressure hypotheses, and implementation-verification-follow-up links when response budget permits; evidence offsets expose other pages",
       "stability": "experimental",
       "version": "2"
+    },
+    {
+      "contract": "environment-session",
+      "fingerprint_sources": [
+        "src/environment/",
+        "native/",
+        "bin/",
+        "applications/"
+      ],
+      "kind": "native-policy",
+      "stability": "experimental",
+      "version": "1"
+    },
+    {
+      "contract": "environment-capabilities",
+      "fingerprint_sources": [
+        "src/environment/",
+        "native/",
+        "bin/",
+        "applications/"
+      ],
+      "kind": "native-policy",
+      "stability": "experimental",
+      "version": "1"
+    },
+    {
+      "contract": "environment-binding-cache",
+      "fingerprint_sources": [
+        "src/environment/",
+        "native/",
+        "bin/",
+        "applications/"
+      ],
+      "kind": "native-policy",
+      "stability": "experimental",
+      "version": "1"
     }
   ],
   "dependencies": [
@@ -104,8 +140,7 @@
         "op": "any"
       },
       "evidence_refs": [
-        ".mncs/projections.json",
-        "mncs_env/projections.py"
+        ".mncs/projections.json"
       ],
       "required": false,
       "scope": "workspace-read-only semantic rendering for selected repository projections"
@@ -115,10 +150,6 @@
       "envelope": {
         "op": "any"
       },
-      "evidence_refs": [
-        "mncs_env/structure.py",
-        "mncs_env/projections.py"
-      ],
       "required": false,
       "scope": "workspace-read-only structure diagnostics for projection coherence"
     },
@@ -127,10 +158,6 @@
       "envelope": {
         "op": "any"
       },
-      "evidence_refs": [
-        "mncs_env/store_backend.py",
-        "mncs_env/session_store.py"
-      ],
       "required": true
     },
     {
@@ -138,10 +165,6 @@
       "envelope": {
         "op": "any"
       },
-      "evidence_refs": [
-        "mncs_env/projection_store.py",
-        "mncs_env/store_backend.py"
-      ],
       "required": true
     },
     {
@@ -149,10 +172,6 @@
       "envelope": {
         "op": "any"
       },
-      "evidence_refs": [
-        "mncs_env/sources.py",
-        "mncs_env/store_backend.py"
-      ],
       "required": true
     },
     {
@@ -160,9 +179,6 @@
       "envelope": {
         "op": "any"
       },
-      "evidence_refs": [
-        "mncs_env/family.py"
-      ],
       "required": false
     },
     {
@@ -170,10 +186,6 @@
       "envelope": {
         "op": "any"
       },
-      "evidence_refs": [
-        "mncs_env/family.py",
-        "mncs_env/semantics.py"
-      ],
       "required": false,
       "scope": "declared semantic workspaces"
     },
@@ -183,7 +195,6 @@
         "op": "any"
       },
       "evidence_refs": [
-        "mncs_env/coherence.py",
         ".mncs/coherence-passes.json"
       ],
       "required": false
@@ -193,9 +204,6 @@
       "envelope": {
         "op": "any"
       },
-      "evidence_refs": [
-        "mncs_env/projections.py"
-      ],
       "required": false,
       "scope": "workspace-read-only native planning for projection reconciliation"
     },
@@ -204,21 +212,26 @@
       "envelope": {
         "op": "any"
       },
-      "evidence_refs": [
-        "mncs_env/sources.py",
-        "mncs_env/store_backend.py"
-      ],
       "required": false,
       "scope": "bounded replay; older providers retain verified object projection fallback"
     }
   ],
   "entry": [
-    "platform_src=\"${MNCS_PLATFORM_SRC:-}\"\nif [ -z \"$platform_src\" ]; then\n  platform_src=\"$(mncs-gen10 run-app apps/platform-verify.json --no-cache --library ../mncs-stdlib/library --grant-process git=git --grant-process compiler=mncs-gen10 --step-budget 20000000 -- source)\" || exit 1\nfi\nfor suite in tests/native/*.mncs; do\n  mncs-gen10 test \"$suite\" --library src --library native --library \"$platform_src\" --library ../mncs-vm/src --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json || exit 1\ndone"
+    "bin/mncs-env ambience-tests --step-budget 128000000 --format json",
+    "bin/mncs-env binding-cache-tests --step-budget 128000000 --format json",
+    "bin/mncs-env claims-rights-tests --step-budget 128000000 --format json",
+    "bin/mncs-env demand-tests --step-budget 128000000 --format json",
+    "bin/mncs-env github-lifecycle-tests --step-budget 128000000 --format json",
+    "bin/mncs-env live-ops-tests --step-budget 128000000 --format json",
+    "bin/mncs-env orchestrator-integration-tests --step-budget 128000000 --format json",
+    "bin/mncs-env pressure-sync-tests --step-budget 128000000 --format json",
+    "bin/mncs-env session-workspace-tests --step-budget 128000000 --format json",
+    "bin/mncs-env test-receipts-tests --step-budget 128000000 --format json"
   ],
   "purpose": "mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration.",
   "repository": "mncs-environment",
   "schema_version": "mncs.project-view/1",
-  "source_identity": "sha256:5a00c735a2c885196a4fec74de20be6ddb23b38f3a3de76e2791fe2511579c5f",
+  "source_identity": "sha256:9f4f7b742f896b3b41d70f07b73cf8b41c9ad574cb2590d67bae9e2f70ebf00b",
   "structure": {
     "layout": "mncs.repository-layout/1",
     "surfaces": [

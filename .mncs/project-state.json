@@ -2,7 +2,16 @@
   "schema_version": "mncs.project-intent/1",
   "purpose": "mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration.",
   "entry": [
-    "platform_src=\"${MNCS_PLATFORM_SRC:-}\"\nif [ -z \"$platform_src\" ]; then\n  platform_src=\"$(mncs-gen10 run-app apps/platform-verify.json --no-cache --library ../mncs-stdlib/library --grant-process git=git --grant-process compiler=mncs-gen10 --step-budget 20000000 -- source)\" || exit 1\nfi\nfor suite in tests/native/*.mncs; do\n  mncs-gen10 test \"$suite\" --library src --library native --library \"$platform_src\" --library ../mncs-vm/src --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json || exit 1\ndone"
+    "bin/mncs-env ambience-tests --step-budget 128000000 --format json",
+    "bin/mncs-env binding-cache-tests --step-budget 128000000 --format json",
+    "bin/mncs-env claims-rights-tests --step-budget 128000000 --format json",
+    "bin/mncs-env demand-tests --step-budget 128000000 --format json",
+    "bin/mncs-env github-lifecycle-tests --step-budget 128000000 --format json",
+    "bin/mncs-env live-ops-tests --step-budget 128000000 --format json",
+    "bin/mncs-env orchestrator-integration-tests --step-budget 128000000 --format json",
+    "bin/mncs-env pressure-sync-tests --step-budget 128000000 --format json",
+    "bin/mncs-env session-workspace-tests --step-budget 128000000 --format json",
+    "bin/mncs-env test-receipts-tests --step-budget 128000000 --format json"
   ],
   "milestones": [
     {

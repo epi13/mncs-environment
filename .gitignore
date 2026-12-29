@@ -14,3 +14,5 @@ apps/.mncs/cache/
 
 # Transient native-application cache
 apps/.mncs/cache/
+/target/
+/applications/.mncs/

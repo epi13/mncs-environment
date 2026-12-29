@@ -6,19 +6,52 @@
 mncs-environment owns session composition, authority projection, and campaign lifecycle orchestration.
 
 ```bash
-platform_src="${MNCS_PLATFORM_SRC:-}"
-if [ -z "$platform_src" ]; then
-  platform_src="$(mncs-gen10 run-app apps/platform-verify.json --no-cache --library ../mncs-stdlib/library --grant-process git=git --grant-process compiler=mncs-gen10 --step-budget 20000000 -- source)" || exit 1
-fi
-for suite in tests/native/*.mncs; do
-  mncs-gen10 test "$suite" --library src --library native --library "$platform_src" --library ../mncs-vm/src --library ../mncs-stdlib/library --library ../mncs-test/native --step-budget 20000000 --format json || exit 1
-done
+bin/mncs-env ambience-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-env binding-cache-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-env claims-rights-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-env demand-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-env github-lifecycle-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-env live-ops-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-env orchestrator-integration-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-env pressure-sync-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-env session-workspace-tests --step-budget 128000000 --format json
+```
+
+```bash
+bin/mncs-env test-receipts-tests --step-budget 128000000 --format json
 ```
 
 Declared capabilities (declarations do not establish execution health):
 
 - `ambient-projection-coherence/2` — semantic-projection-lifecycle-and-interpretation (experimental)
 - `campaign-state-inspection/2` — read-only-campaign-state-and-environmental-capability-intelligence (experimental)
+- `environment-binding-cache/1` — native-policy (experimental)
+- `environment-capabilities/1` — native-policy (experimental)
+- `environment-session/1` — native-policy (experimental)
 - `projection-evidence-inspection/2` — read-only-projection-evidence-inspection (experimental)
 - `workspace-discovery/1` — read-only-workspace-discovery (experimental)
 - `workspace-readiness/1` — read-only-workspace-readiness (experimental)
@@ -31,6 +64,31 @@ Canonical machine-native development environment for assembling work intent, rep
 The native selector resolves Platform main in the sibling or its registered linked worktree. The [checkout rules](docs/native-bootstrap.md#platform-selection) describe the required Git and process capabilities. Set `MNCS_PLATFORM_SRC` to an explicit trusted source directory for direct testing on other layouts or hosts.
 
 See [native qualification](docs/native-bootstrap.md) and [the live CLI](docs/live-operational-convergence.md). The native CLI uses a granted, single-writer workspace. Authenticated Control may still select an older installed service. Its authority, claims and session records are separate.
+
+## Native workspace entry
+
+Install Gen-10 on PATH and place the sibling libraries listed in the CI
+workflow beside this checkout. Use an isolated workspace containing a
+project.json. Grant only the directory this session may access.
+
+```bash
+bin/mncs-env live --grant-fs "fs_root=$workspace" -- status
+bin/mncs-env live --grant-fs "fs_root=$workspace" -- enter
+bin/mncs-env live --grant-fs "fs_root=$workspace" -- checkpoint
+bin/mncs-env live --grant-fs "fs_root=$workspace" -- resume
+```
+
+The single-writer launcher also supports knowledge reads and pressure-sync.
+The binding-cache route classifies supplied Store receipts. The caller must
+check handle identity under its lock and rebuild on refusal.
+
+The installed multi-consumer provider still owns authenticated claims, the
+background reconciler and campaign persistence. Its service template requires
+an explicit absolute provider path. The native checks here do not qualify
+those deployments. The former compatibility checks and their pinned sources
+are recorded in the CI workflow at de1f28a. The two 131072-byte provider
+response limits remain enforced by that provider even though the family
+manifest schema at 43a8794 lacks this field.
 
 ## First contact
 
