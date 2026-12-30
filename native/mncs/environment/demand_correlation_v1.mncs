@@ -54,3 +54,43 @@ fn demand_correlation_app_v1(context: ApplicationContext) -> (result: Applicatio
  if published == 0 { return failure([119,114,105,116,101], 3); }
  return success([]);
 }
+
+// Join two observed runs against the current proof subject. The subject digest
+// binds the statement, dependencies, source and verification policy. Verifier
+// identities name independent checking contexts, not project owners or agents.
+// The provider must authenticate the receipts and establish independence.
+// A match is evidence correlation only. Rights still governs acceptance.
+record ProofObservation {
+    execution: DemandJoin,
+    subject_digest: [byte; 32],
+    evidence_digest: [byte; 32],
+    verifier_identity: [byte; up_to 160],
+    passed: bool
+}
+
+fn same_digest(a: [byte; 32], b: [byte; 32]) -> (result: bool) {
+    iterate i up_to 32 carrying equal: bool = true {
+        next equal = equal && a[i] == b[i];
+    }
+    return equal;
+}
+
+fn independent_evidence_linked(current: [byte; 32], producer: ProofObservation,
+    verifier: ProofObservation) -> (result: bool) {
+    let absent: [byte; 32] = [0; 32];
+    if same_digest(current, absent) || !same_digest(producer.subject_digest, current) || !same_digest(verifier.subject_digest, current) {
+        return false;
+    }
+    if !producer.passed || !verifier.passed || same_digest(producer.evidence_digest, absent)
+        || same_digest(verifier.evidence_digest, absent) || same_digest(producer.evidence_digest, verifier.evidence_digest) {
+        return false;
+    }
+    if producer.verifier_identity.len == 0 || verifier.verifier_identity.len == 0
+        || same(producer.verifier_identity, verifier.verifier_identity)
+        || same(producer.execution.start_request, verifier.execution.start_request) {
+        return false;
+    }
+    let p: DemandJoinResult = correlate(producer.execution);
+    let v: DemandJoinResult = correlate(verifier.execution);
+    return p.verification_linked && v.verification_linked;
+}

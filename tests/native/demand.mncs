@@ -26,3 +26,34 @@ test result_must_belong_to_exact_provider_request() -> (result: TestResult) { le
 test completion_request_mismatch_refuses() -> (result: TestResult) { let r: DemandJoinResult = correlate(fixture(8)); return from_assertion(equals_bool(true, !r.operation_matched && r.reason == 3, 9)); }
 test outcome_must_follow_completed_operation() -> (result: TestResult) { let r: DemandJoinResult = correlate(fixture(9)); return from_assertion(equals_bool(true, r.operation_matched && !r.verification_linked && r.reason == 4, 10)); }
 test joined_observed_verification_is_separate_from_usefulness() -> (result: TestResult) { let r: DemandJoinResult = correlate(fixture(11)); return from_assertion(equals_bool(true, r.operation_matched && r.verification_linked && r.reason == 0, 11)); }
+
+fn observed_run(id: byte) -> (result: ProofObservation) {
+    let run: DemandJoin = fixture(11);
+    let request: [byte; up_to 160] = text(id);
+    return ProofObservation {
+        execution: DemandJoin { ..run, start_request: request, end_request: request, result_request: request },
+        subject_digest: [7; 32], evidence_digest: [id; 32], verifier_identity: text(id), passed: true
+    };
+}
+
+test independent_observations_require_fresh_distinct_runs() -> (result: TestResult) {
+    let p: ProofObservation = observed_run(3);
+    let v: ProofObservation = observed_run(4);
+    return from_assertion(equals_bool(true,
+        independent_evidence_linked([7; 32], p, v)
+        && !independent_evidence_linked([8; 32], p, v)
+        && !independent_evidence_linked([7; 32], p, ProofObservation { ..v, verifier_identity: p.verifier_identity })
+        && !independent_evidence_linked([7; 32], p, ProofObservation { ..v, evidence_digest: p.evidence_digest })
+        && !independent_evidence_linked([7; 32], p, ProofObservation { ..v, execution: p.execution })
+        && !independent_evidence_linked([7; 32], p, ProofObservation { ..v, passed: false }), 12));
+}
+
+test incomplete_run_does_not_block_unrelated_pair() -> (result: TestResult) {
+    let p: ProofObservation = observed_run(3);
+    let v: ProofObservation = observed_run(4);
+    let missing: DemandJoin = DemandJoin { ..v.execution, results: 0 };
+    return from_assertion(equals_bool(true,
+        !independent_evidence_linked([7; 32], p, ProofObservation { ..v, execution: missing })
+        && !independent_evidence_linked([7; 32], p, ProofObservation { ..v, verifier_identity: [] })
+        && independent_evidence_linked([7; 32], observed_run(5), observed_run(6)), 13));
+}
