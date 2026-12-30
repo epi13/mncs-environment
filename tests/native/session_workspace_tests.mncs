@@ -150,3 +150,13 @@ test exact_principal_delegation_and_missing_identity() -> (result: TestResult) {
         && env_sess.continuation_reason(s, env_sess.ContinuationGrant { ..delegated, owner: [81] }) == 3
         && successor.last_transition_ok && successor.owner_principal == [80], 99123));
 }
+
+test selection_byte_boundaries() -> (result: TestResult) {
+    let short: [byte; up_to 64] = platform.revision_bytes([97; 39], 40);
+    let full: [byte; up_to 64] = platform.revision_bytes([97; 64], 64);
+    let oversized: [byte; up_to 64] = platform.revision_bytes([97; 65], 65);
+    let absent: [byte; up_to 1024] = platform.record_path([97,10], 2);
+    return from_assertion(equals_bool(true, short.len == 0 && full.len == 64 && oversized.len == 0
+        && absent.len == 0 && platform.after_separator(1023, 1024) == 1024
+        && platform.after_separator(1024, 1024) == 0, 50401));
+}

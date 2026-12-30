@@ -47,3 +47,10 @@ test require_complete_compiler_binding() -> (result: TestResult) {
     });
     return from_assertion(equals_bool(true, valid, 50102));
 }
+
+test check_suite_and_receipt_lengths_before_reading() -> (result: TestResult) {
+    let receipt: receipts.Receipt = passing();
+    return from_assertion(equals_bool(true, receipts.valid_suite([97]) && !receipts.valid_suite([])
+        && !receipts.valid_suite([45,45]) && !receipts.digest_ok([]) && !receipts.digest_ok([97; 70])
+        && !receipts.digest_ok([97; 71]) && receipts.digest_ok(receipt.evidence_id), 50501));
+}

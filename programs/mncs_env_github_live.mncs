@@ -155,7 +155,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     capability process_capability
     effect process_run authorized_by process_capability
 {
-    if ctx.argv_count == 0 {
+    if ctx.argv_count != ctx.argv.len || ctx.argv.len == 0 {
         return app.ApplicationExit {
             stdout: [123, 34, 111, 107, 34, 58, 102, 97, 108, 115, 101, 125, 10],
             stderr: [], exit_code: 2

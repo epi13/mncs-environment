@@ -302,6 +302,7 @@ fn update_capsule_classification_app_v1(context: ApplicationContext) -> (result:
     if !context_is_bounded(context) || context.argv_count != 2 {
         return failure([105, 110, 118, 97, 108, 105, 100, 32, 117, 112, 100, 97, 116, 101, 32, 99, 97, 112, 115, 117, 108, 101, 32, 99, 108, 97, 115, 115, 105, 102, 105, 99, 97, 116, 105, 111, 110, 32, 114, 101, 113, 117, 101, 115, 116], 2);
     }
+    if context.argv.len != 2 { return failure([97,114,103,118], 2); }
     let request: BriefClassificationRequestV1 = structured_read(context.argv[0], request_schema());
     let initial: BriefClassificationStateV1 = BriefClassificationStateV1 {
         count: 0,
@@ -336,13 +337,17 @@ fn update_capsule_classification_app_v1(context: ApplicationContext) -> (result:
             relevance_codes: replace(observation_state.relevance_codes, i, relevance)
         };
     }
+    let events: u64 = state.count;
+    let observations: u64 = observation_state.count;
+    if events >= 201 { return failure([99,111,117,110,116], 4); }
+    if observations >= 51 { return failure([99,111,117,110,116], 4); }
     let output: BriefClassificationOutputV1 = BriefClassificationOutputV1 {
         schema_version: result_schema(),
         valid: true,
         event_count: state.count,
-        decisions: state.decisions[0..state.count],
+        decisions: state.decisions[0..events],
         observation_count: observation_state.count,
-        observation_relevance_codes: observation_state.relevance_codes[0..observation_state.count]
+        observation_relevance_codes: observation_state.relevance_codes[0..observations]
     };
     let published: u64 = structured_write(context.argv[1], result_schema(), output);
     if published == 0 {

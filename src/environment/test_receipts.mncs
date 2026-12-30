@@ -53,9 +53,16 @@ record Packet {
 
 fn packet_schema() -> (result: [byte; up_to 64]) { return [109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,116,101,115,116,45,112,97,99,107,101,116,47,49]; }
 
+fn digest_fields(value: [byte; up_to 71], prefix: u64, end: u64) -> (result: bool) {
+    if end > value.len { return false; }
+    if prefix >= end { return false; }
+    if prefix >= value.len { return false; }
+    return value[0..prefix] == [115,104,97,50,53,54,58] && hex.is_valid_hex(value[prefix..end]);
+}
+
 fn digest_ok(value: [byte; up_to 71]) -> (result: bool) {
     if value.len != 71 { return false; }
-    return value[0..7] == [115,104,97,50,53,54,58] && hex.is_valid_hex(value[7..71]);
+    return digest_fields(value, 7, value.len);
 }
 
 fn accepted(r: Receipt) -> (result: bool) {
@@ -73,9 +80,15 @@ fn packet_id(packet: Packet) -> (result: [byte; up_to 71])
     effect structured_digest authorized_by receipts
 {
     let digest: [byte; up_to 64] = structured_digest(packet);
+    if digest.len < 32 { return []; }
     let seed: [byte; 32] = [0; 32];
     let bytes: [byte; 32] = copy_span(seed, 0, digest, 0, 32);
     return hex.format_sha256_id(bytes);
+}
+
+fn valid_suite(suite: [byte; up_to 1024]) -> (result: bool) {
+    if suite.len == 0 { return false; }
+    return suite[0] != 45;
 }
 
 fn run(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
@@ -85,12 +98,13 @@ fn run(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     effect structured_write authorized_by receipts
     effect structured_digest authorized_by receipts
 {
+    if ctx.argv.len != 3 { return app.failure([97,114,103,118], 2); }
     if !app.context_is_bounded(ctx) || ctx.argv_count != 3 || ctx.argv[1] == ctx.argv[2] {
         return app.failure([101,120,112,101,99,116,101,100,32,99,111,109,112,105,108,101,114,32,114,101,113,117,101,115,116,32,111,117,116,112,117,116], 2);
     }
     let req: Request = structured_read(ctx.argv[1], [109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,116,101,115,116,45,114,101,113,117,101,115,116,47,49]);
     if req.obligation.len == 0 || !digest_ok(req.non_source_identity)
-        || req.suite.len == 0 || req.suite[0] == 45 || req.test_library.len == 0 || req.stdlib.len == 0 {
+        || !valid_suite(req.suite) || req.test_library.len == 0 || req.stdlib.len == 0 {
         return app.failure([105,110,118,97,108,105,100,32,109,101,97,115,117,114,101,109,101,110,116], 2);
     }
     let limits: proc.ProcessResourceEnvelope = proc.ProcessResourceEnvelope {
@@ -132,6 +146,7 @@ fn run(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         next packet = Packet { ..fresh, compiler_pair: [pair] };
     }
     let identity: [byte; up_to 71] = packet_id(packet);
+    if !digest_ok(identity) { return app.failure([100,105,103,101,115,116], 6); }
     if structured_write(ctx.argv[2], packet_schema(), packet) == 0 {
         return app.failure([112,117,98,108,105,99,97,116,105,111,110,32,102,97,105,108,101,100], 6);
     }

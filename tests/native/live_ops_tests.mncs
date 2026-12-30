@@ -67,3 +67,22 @@ test distinguish_staged_entry_from_invalid_session() -> (result: TestResult) {
         && ops.entry_conflict(false, true) == 5 && ops.entry_conflict(true, false) == 4
         && ops.entry_conflict(true, true) == 4, 50005));
 }
+
+test reject_out_of_range_offsets_and_steps() -> (result: TestResult) {
+    return from_assertion(equals_bool(true, !ops.has_project_prefix([]) && !ops.has_project_prefix([123])
+        && ops.has_project_prefix([123,125]) && !ops.positive_digit_at([], 0)
+        && !ops.positive_digit_at([49], 1) && !ops.positive_digit_at([49], 18446744073709551615)
+        && ops.positive_digit_at([57], 0) && !ops.positive_digit_at([58], 0)
+        && ops.checkpoint_successor(0) == 1 && ops.checkpoint_successor(8) == 9
+        && ops.checkpoint_successor(9) == 999 && ops.checkpoint_successor(18446744073709551615) == 999, 50006));
+}
+
+test barrier_receipts_have_two_syncs_per_replacement() -> (result: TestResult) {
+    let full: ops.BarrierCount = ops.barrier_count(2, 2, 2);
+    let partial: ops.BarrierCount = ops.barrier_count(2, 0, 0);
+    let a: ops.BarrierCount = ops.barrier_count(3, 0, 0);
+    let b: ops.BarrierCount = ops.barrier_count(2, 18446744073709551615, 0);
+    let c: ops.BarrierCount = ops.barrier_count(2, 2, 3);
+    return from_assertion(equals_bool(true, full.valid && full.total == 6 && partial.valid
+        && partial.total == 2 && !a.valid && !b.valid && !c.valid, 50007));
+}

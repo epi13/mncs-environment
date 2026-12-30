@@ -93,6 +93,7 @@ fn empty_path() -> (result: PointerPathV1) {
 fn append_path_byte(path: PointerPathV1, value: byte) -> (result: PointerPathV1) {
     if path.count == 0 || path.count > 63 { return PointerPathV1 { ..path, valid: false }; }
     let index: u64 = path.count -% 1;
+    if index >= 63 { return PointerPathV1 { ..path, valid: false }; }
     let segment: PathSegmentV1 = path.segments[index];
     let length: u64 = segment.length;
     if length >= 32 { return PointerPathV1 { ..path, valid: false }; }
@@ -139,6 +140,7 @@ fn empty_query() -> (result: QueryV1) {
 }
 
 fn set_query_pointer(state: ReadinessTokenStateV1, index: u64, pointer: PointerInputV1) -> (result: ReadinessTokenStateV1) {
+    if index >= 32 { return state; }
     let query: QueryV1 = QueryV1 { ..empty_query(), path: parse_path_actual(pointer.bytes) };
     let queries: [QueryV1; 32] = replace(state.queries, index, query);
     return ReadinessTokenStateV1 { ..state, queries: queries };
@@ -169,6 +171,7 @@ fn key_matches(key: [byte; 32], key_length: u64, path: PointerPathV1, segment_in
 }
 
 fn set_prefix(state: ReadinessTokenStateV1, query_index: u64, prefix_index: u64, value: bool) -> (result: ReadinessTokenStateV1) {
+    if query_index >= 32 { return state; }
     if prefix_index >= 64 { return state; }
     let query: QueryV1 = state.queries[query_index];
     let updated_query: QueryV1 = QueryV1 { ..query, prefixes: replace(query.prefixes, prefix_index, value) };
@@ -178,9 +181,12 @@ fn set_prefix(state: ReadinessTokenStateV1, query_index: u64, prefix_index: u64,
 fn key_event(state: ReadinessTokenStateV1, token: json.Cursor) -> (result: ReadinessTokenStateV1) {
     let depth: u64 = token.token_depth as u64;
     if depth == 0 || depth > 63 { return state; }
-    iterate i over state.queries[0..state.count] carrying current: ReadinessTokenStateV1 = state {
+    let count: u64 = state.count;
+    if count >= 33 { return state; }
+    let path_index: u64 = depth -% 1;
+    if path_index >= 63 { return state; }
+    iterate i over state.queries[0..count] carrying current: ReadinessTokenStateV1 = state {
         let query: QueryV1 = current.queries[i];
-        let path_index: u64 = depth -% 1;
         let parent_matches: bool = query.prefixes[path_index];
         let key_matches_path: bool = parent_matches
             && query.supported
@@ -200,7 +206,9 @@ fn key_event(state: ReadinessTokenStateV1, token: json.Cursor) -> (result: Readi
 
 fn root_object_event(state: ReadinessTokenStateV1) -> (result: ReadinessTokenStateV1) {
     let base: ReadinessTokenStateV1 = ReadinessTokenStateV1 { ..state, root_is_object: true };
-    iterate i over state.queries[0..state.count] carrying current: ReadinessTokenStateV1 = base {
+    let count: u64 = state.count;
+    if count >= 33 { return state; }
+    iterate i over state.queries[0..count] carrying current: ReadinessTokenStateV1 = base {
         next current = set_prefix(current, i, 0, true);
     }
     return current;
@@ -210,7 +218,9 @@ fn value_event(state: ReadinessTokenStateV1, token: json.Cursor) -> (result: Rea
     let depth: u64 = token.token_depth as u64;
     if token.token_kind == 7 && depth == 0 { return root_object_event(state); }
     let base: ReadinessTokenStateV1 = state;
-    iterate i over state.queries[0..state.count] carrying current: ReadinessTokenStateV1 = base {
+    let count: u64 = state.count;
+    if count >= 33 { return state; }
+    iterate i over state.queries[0..count] carrying current: ReadinessTokenStateV1 = base {
         let query: QueryV1 = current.queries[i];
         let pending: bool = query.pending_match && query.pending_depth == depth;
         let is_object: bool = token.token_kind == 7;
@@ -298,13 +308,13 @@ fn valid_chunks(chunks: [ReadinessByteChunkV1; up_to 17], total_length: u64) -> 
         let chunk: ReadinessByteChunkV1 = chunks[i];
         next count = count +% chunk.length;
     }
-    let each_valid: bool = true;
-    iterate i over chunks carrying valid: bool = each_valid {
+
+    iterate i over chunks carrying valid: bool = true {
         let chunk: ReadinessByteChunkV1 = chunks[i];
         next valid = valid && chunk.length > 0 && chunk.length <= 1024
             && chunk.length == chunk.bytes.len;
     }
-    return chunks.len > 0 && count == total_length && each_valid
+    return chunks.len > 0 && count == total_length && valid
         && total_length <= 16384;
 }
 
@@ -333,7 +343,9 @@ fn run_projection(request: ReadinessTokenRequestV1) -> (result: ReadinessTokenRe
         root_is_object: all.root_is_object, query_count: all.count,
         found: found, supported: supported, starts: starts, ends: ends
     };
-    iterate i over all.queries[0..all.count] carrying result: ReadinessTokenResultV1 = output {
+    let count: u64 = all.count;
+    if count >= 33 { return ReadinessTokenResultV1 { ..output, valid_json: false, root_is_object: false, query_count: 0 }; }
+    iterate i over all.queries[0..count] carrying result: ReadinessTokenResultV1 = output {
         let query: QueryV1 = all.queries[i];
         let found_values: [bool; 32] = replace(result.found, i, query.found);
         let supported_values: [bool; 32] = replace(result.supported, i, query.supported && query.path.valid);
@@ -355,6 +367,7 @@ fn readiness_tokens_app_v1(context: ApplicationContext) -> (result: ApplicationE
     if !context_is_bounded(context) || context.argv_count < 2 {
         return failure([114, 101, 97, 100, 105, 110, 101, 115, 115, 32, 116, 111, 107, 101, 110, 32, 97, 112, 112, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 116, 119, 111, 32, 97, 114, 103, 117, 109, 101, 110, 116, 32, 112, 97, 116, 104, 115], 2);
     }
+    if context.argv.len < 2 { return failure([97,114,103,118], 2); }
     let request: ReadinessTokenRequestV1 = structured_read(context.argv[0], request_schema());
     let result: ReadinessTokenResultV1 = run_projection(request);
     let published: u64 = structured_write(context.argv[1], result_schema(), result);

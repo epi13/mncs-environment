@@ -73,6 +73,7 @@ fn resume_error(code: u64) -> (result: [byte; up_to 1024]) {
 }
 
 fn out_checkpoint_ok(barriers: u64) -> (result: [byte; up_to 1024]) {
+    if barriers > 2 { return out_error(); }
     // {"cmd":"checkpoint","persisted":true,"step":1,"sync_barriers":2}\n
     return [
         123, 34, 99, 109, 100, 34, 58, 34, 99, 104, 101, 99, 107, 112, 111, 105, 110, 116, 34, 44,
@@ -133,6 +134,7 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
         return app.success(status_packet(obs));
     }
 
+    if ctx.argv.len != 1 { return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 }; }
     let arg0: [byte; up_to 1024] = ctx.argv[0];
     if ctx.argv_count != 1 || arg0.len == 0 {
         return app.ApplicationExit { stdout: out_error(), stderr: [], exit_code: 2 };

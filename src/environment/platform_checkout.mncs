@@ -13,11 +13,18 @@ fn join(a: [byte; up_to 1024], b: [byte; up_to 1024]) -> (result: [byte; up_to 1
     return bw.finish(w);
 }
 
+// Zero is the absent separator. A valid offset is one past the delimiter.
+fn after_separator(index: u64, length: u64) -> (result: u64) {
+    if index >= length { return 0; }
+    return index + 1;
+}
+
 fn sibling(cwd: [byte; up_to 1024]) -> (result: [byte; up_to 1024]) {
     iterate i over cwd carrying sep: u64 = 0 {
-        next sep = select(cwd[i] == 47 || cwd[i] == 92, i + 1, sep);
+        next sep = select(cwd[i] == 47 || cwd[i] == 92, after_separator(i, cwd.len), sep);
     }
     if sep == 0 { return []; }
+    if sep >= 1025 { return []; }
     // Normalize Windows separators to the paths emitted by Git.
     iterate i over cwd carrying buf: [byte; 1024] = [0; 1024] {
         next buf = replace(buf, i, select(cwd[i] == 92, 47 as byte, cwd[i]));
@@ -29,10 +36,15 @@ fn confined(root: [byte; up_to 1024], path: [byte; up_to 1024]) -> (result: bool
     if root.len == 0 || path.len == 0 { return false; }
     if path == root { return true; }
     let prefix: [byte; up_to 1024] = join(root, [47,46,119,111,114,107,116,114,101,101,115,47]);
-    if prefix.len == 0 || path.len <= prefix.len { return false; }
-    if path[0..prefix.len] != prefix { return false; }
+    return direct_child(path, prefix, prefix.len);
+}
+
+fn direct_child(path: [byte; up_to 1024], prefix: [byte; up_to 1024], offset: u64) -> (result: bool) {
+    if offset == 0 { return false; }
+    if offset >= path.len { return false; }
+    if path[0..offset] != prefix { return false; }
     // This is a worktree name, not a relative path expression.
-    let name: [byte; up_to 1024] = path[prefix.len..path.len];
+    let name: [byte; up_to 1024] = path[offset..path.len];
     if name == [46] || name == [46, 46] { return false; }
     iterate j over name carrying safe: bool = true {
         next safe = safe && name[j] >= 32 && name[j] != 47 && name[j] != 92 && name[j] != 127;
@@ -48,18 +60,40 @@ record Selection {
 // Parse one exact Git record, "<worktreepath>\\n<objectname>\\n".
 fn select_main(root: [byte; up_to 1024], raw: [byte; up_to 1024]) -> (result: Selection) {
     let bad: Selection = Selection { path: [], revision: [] };
-    if raw.len < 43 { return bad; }
-    if raw[raw.len - 1] != 10 { return bad; }
+    let length: u64 = raw.len;
+    if length < 43 { return bad; }
+    let end: u64 = length - 1;
+    if end >= raw.len { return bad; }
+    if raw[end] != 10 { return bad; }
     iterate j over raw carrying split: u64 = 0 {
-        next split = select(raw[j] == 10 && split == 0, j + 1, split);
+        next split = select(raw[j] == 10 && split == 0, after_separator(j, length), split);
     }
-    if split == 0 || split >= raw.len { return bad; }
-    let path: [byte; up_to 1024] = raw[0..split - 1];
+    return parse_selection(root, raw, split, end);
+}
+
+fn record_path(raw: [byte; up_to 1024], delimiter: u64) -> (result: [byte; up_to 1024]) {
+    if delimiter >= raw.len { return []; }
+    if raw[delimiter] != 10 { return []; }
+    return raw[0..delimiter];
+}
+
+fn revision_bytes(bytes: [byte; up_to 1024], length: u64) -> (result: [byte; up_to 64]) {
+    if length >= 65 { return []; }
+    if length > bytes.len { return []; }
+    return bytes[0..length];
+}
+
+fn parse_selection(root: [byte; up_to 1024], raw: [byte; up_to 1024], split: u64, end: u64) -> (result: Selection) {
+    let bad: Selection = Selection { path: [], revision: [] };
+    if end >= raw.len { return bad; }
+    if split < 1 { return bad; }
+    if split >= end { return bad; }
+    let path: [byte; up_to 1024] = record_path(raw, split - 1);
     if !confined(root, path) { return bad; }
-    let n: u64 = raw.len - split - 1;
+    let n: u64 = end - split;
     if n != 40 && n != 64 { return bad; }
-    let rev: [byte; up_to 64] = raw[split..raw.len - 1];
-    if !hex.is_valid_hex(rev) { return bad; }
+    let rev: [byte; up_to 64] = revision_bytes(raw[split..end], n);
+    if rev.len != n || !hex.is_valid_hex(rev) { return bad; }
     return Selection { path: path, revision: rev };
 }
 
@@ -76,6 +110,11 @@ fn verified(root: [byte; up_to 1024], choice: Selection, raw: [byte; up_to 1024]
 // selection. Successful startup alone is not a verification result.
 fn test_passed(output: [byte; up_to 1024]) -> (result: bool) {
     let header: [byte; up_to 64] = [110,97,116,105,118,101,32,109,110,99,115,45,116,101,115,116,58,32,80,65,83,83,10,115,101,108,101,99,116,105,111,110,58,32,123,34,97,118,97,105,108,97,98,108,101,95,116,101,115,116,95,99,111,117,110,116,34,58];
-    if output.len <= header.len { return false; }
-    return output[0..header.len] == header && output[header.len] >= 49 && output[header.len] <= 57;
+    return passing_header(output, header, header.len);
+}
+
+fn passing_header(output: [byte; up_to 1024], header: [byte; up_to 64], offset: u64) -> (result: bool) {
+    if offset >= output.len { return false; }
+    let digit: byte = output[offset];
+    return output[0..offset] == header && digit >= 49 && digit <= 57;
 }

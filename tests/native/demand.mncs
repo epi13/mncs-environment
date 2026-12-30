@@ -1,6 +1,8 @@
 mncs 0.18;
 module mncs.environment.demand_tests;
 use mncs.environment.demand_correlation_v1;
+use mncs.environment.readiness_summary_v1 as summary;
+use mncs.environment.readiness_tokens_v1 as tokens;
 use mncs.test.assertions;
 use mncs.test.suite;
 fn text(n: byte) -> (result: [byte; up_to 160]) { return [n]; }
@@ -56,4 +58,48 @@ test incomplete_run_does_not_block_unrelated_pair() -> (result: TestResult) {
         !independent_evidence_linked([7; 32], p, ProofObservation { ..v, execution: missing })
         && !independent_evidence_linked([7; 32], p, ProofObservation { ..v, verifier_identity: [] })
         && independent_evidence_linked([7; 32], observed_run(5), observed_run(6)), 13));
+}
+
+test completed_rows_checks_the_exclusive_bound() -> (result: TestResult) {
+ return from_assertion(equals_bool(true, completed_rows(0, 0) == 0 && completed_rows(0, 1) == 1
+  && completed_rows(15, 16) == 16 && completed_rows(16, 16) == 0
+  && completed_rows(18446744073709551614, 18446744073709551615) == 18446744073709551615
+  && completed_rows(18446744073709551615, 18446744073709551615) == 0, 50220));
+}
+
+test reject_misreported_chunk_sizes() -> (result: TestResult) {
+    let first: tokens.ReadinessByteChunkV1 = tokens.ReadinessByteChunkV1 { bytes: [123], length: 1 };
+    let last: tokens.ReadinessByteChunkV1 = tokens.ReadinessByteChunkV1 { bytes: [125], length: 1 };
+    let empty: tokens.ReadinessByteChunkV1 = tokens.ReadinessByteChunkV1 { bytes: [], length: 0 };
+    let bad: tokens.ReadinessByteChunkV1 = tokens.ReadinessByteChunkV1 { bytes: [123,125], length: 1 };
+    return from_assertion(equals_bool(true, tokens.valid_chunks([first,last], 2)
+        && !tokens.valid_chunks([first,empty,last], 2)
+        && !tokens.valid_chunks([bad], 1) && !tokens.valid_chunks([first,last], 3), 50301));
+}
+
+test final_query_and_out_of_range_offsets() -> (result: TestResult) {
+    let ptr: tokens.PointerInputV1 = tokens.PointerInputV1 { bytes: [47,97] };
+    let chunk: tokens.ReadinessByteChunkV1 = tokens.ReadinessByteChunkV1 { bytes: [123,34,97,34,58,49,125], length: 7 };
+    let req: tokens.ReadinessTokenRequestV1 = tokens.ReadinessTokenRequestV1 {
+        schema_version: tokens.request_schema(), chunks: [chunk], document_length: 7, pointers: [ptr; 32]
+    };
+    let state: tokens.ReadinessTokenStateV1 = tokens.initial_state(req);
+    let at_end: tokens.ReadinessTokenStateV1 = tokens.set_query_pointer(state, 32, ptr);
+    let unchanged: tokens.ReadinessTokenStateV1 = tokens.set_prefix(at_end, 32, 0, true);
+    let result_view: tokens.ReadinessTokenResultV1 = tokens.run_projection(req);
+    return from_assertion(equals_bool(true, unchanged.count == 32 && result_view.valid_json
+        && result_view.found[31] && result_view.starts[31] == 5 && result_view.ends[31] == 6, 50302));
+}
+
+test readiness_projection_refuses_oversized_counts() -> (result: TestResult) {
+    let base: summary.ReadinessSummaryResultV1 = summary.empty_result();
+    let full: summary.ReadinessSummaryResultV1 = summary.ReadinessSummaryResultV1 {
+        ..base, required_unavailable_count: 256, required_unknown_count: 256, blocking_count: 769
+    };
+    let a: summary.ReadinessSummaryOutputV1 = summary.output_projection(full);
+    let b: summary.ReadinessSummaryOutputV1 = summary.output_projection(summary.ReadinessSummaryResultV1 {
+        ..full, required_unknown_count: 257
+    });
+    return from_assertion(equals_bool(true, a.blocking.len == 769 && a.required_unavailable.len == 256
+        && a.required_unknown.len == 256 && !b.valid && b.blocking.len == 0 && b.required_unknown.len == 0, 50303));
 }

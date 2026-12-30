@@ -107,7 +107,7 @@ jobs:
             "${cmd[@]}" </dev/null > "target/receipts/${cmd[1]}.json"
           done < <(jq -r '.contracts.tests[].command.argv|@tsv' .mncs/project.json)
           test "$(find tests/native -name '*.mncs' | wc -l)" -eq 10
-          jq -se 'length==10 and ([.[].summary.passed]|add)==48 and all(.[];.verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*.json
+          jq -se 'length==10 and ([.[].summary.passed]|add)==58 and all(.[];.verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*.json
           # Exercise the plain CLI in a separate, disposable workspace.
           mkdir "$root/plain"
           printf '{}' > "$root/plain/project.json"

@@ -7,9 +7,11 @@ use mncs.std.application.v1 as app;
 use mncs.std.process.v1 as proc;
 use mncs.environment.platform_checkout.v1 as platform;
 
-fn request(ctx: app.ApplicationContext, program: [byte; up_to 1024],
+record CheckedContext { current_dir: [byte; up_to 1024], entry: proc.EnvironmentEntry }
+
+fn request(ctx: CheckedContext, program: [byte; up_to 1024],
            args: [[byte; up_to 1024]; up_to 256]) -> (result: proc.ProcessRequest) {
-    let env: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    let env: proc.EnvironmentEntry = ctx.entry;
     return proc.ProcessRequest {
         program: program, argv: args, argv_count: args.len, current_dir: ctx.current_dir,
         environment: [env], environment_count: 1,
@@ -21,7 +23,7 @@ fn request(ctx: app.ApplicationContext, program: [byte; up_to 1024],
     };
 }
 
-fn git_read(ctx: app.ApplicationContext, args: [[byte; up_to 1024]; up_to 256]) -> (result: proc.ProcessResult)
+fn git_read(ctx: CheckedContext, args: [[byte; up_to 1024]; up_to 256]) -> (result: proc.ProcessResult)
     capability git
     effect process_run authorized_by git
 {
@@ -44,7 +46,7 @@ fn complete(r: proc.ProcessResult) -> (result: bool) {
         && !r.stdout_truncated && !r.stderr_truncated;
 }
 
-fn resolve(ctx: app.ApplicationContext) -> (result: platform.Selection)
+fn resolve(ctx: CheckedContext) -> (result: platform.Selection)
     capability git
     effect process_run authorized_by git
 {
@@ -86,7 +88,7 @@ fn resolve(ctx: app.ApplicationContext) -> (result: platform.Selection)
     return choice;
 }
 
-fn test_suite(ctx: app.ApplicationContext, source: [byte; up_to 1024], lib: [byte; up_to 1024]) -> (result: proc.ProcessResult)
+fn test_suite(ctx: CheckedContext, source: [byte; up_to 1024], lib: [byte; up_to 1024]) -> (result: proc.ProcessResult)
     capability compiler
     effect process_run authorized_by compiler
 {
@@ -103,27 +105,31 @@ fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
     effect process_run authorized_by git
     effect process_run authorized_by compiler
 {
-    if ctx.argv_count != 1 || ctx.environment_count != 1 {
+    if ctx.argv_count != 1 || ctx.environment_count != 1 || !app.context_is_bounded(ctx) {
         return app.failure([101,120,112,101,99,116,101,100,32,115,117,105,116,101,32,97,110,100,32,80,65,84,72,10], 2);
     }
+    if ctx.argv.len != 1 { return app.failure([97,114,103,118], 2); }
+    if ctx.environment.len != 1 { return app.failure([80,65,84,72], 2); }
+    let entry: proc.EnvironmentEntry = proc.EnvironmentEntry { key: ctx.environment[0].key, value: ctx.environment[0].value };
+    let checked: CheckedContext = CheckedContext { current_dir: ctx.current_dir, entry: entry };
     let task: [byte; up_to 1024] = ctx.argv[0];
     let live: bool = task == [108,105,118,101,45,111,112,115];
     let show: bool = task == [115,111,117,114,99,101];
     if !show && !live && task != [111,114,99,104,101,115,116,114,97,116,111,114] {
         return app.failure([101,120,112,101,99,116,101,100,32,108,105,118,101,45,111,112,115,44,32,111,114,99,104,101,115,116,114,97,116,111,114,32,111,114,32,115,111,117,114,99,101,10], 2);
     }
-    let selected: platform.Selection = resolve(ctx);
+    let selected: platform.Selection = resolve(checked);
     if selected.path.len == 0 {
         return app.failure([80,108,97,116,102,111,114,109,32,109,97,105,110,32,117,110,97,118,97,105,108,97,98,108,101,44,32,117,110,115,97,102,101,32,111,114,32,100,105,114,116,121,10], 3);
     }
     let lib: [byte; up_to 1024] = platform.join(selected.path, [47,115,114,99]);
     if show { return app.success(lib); }
     let suite: [byte; up_to 1024] = select(live, [116,101,115,116,115,47,110,97,116,105,118,101,47,108,105,118,101,95,111,112,115,95,116,101,115,116,115,46,109,110,99,115], [116,101,115,116,115,47,110,97,116,105,118,101,47,111,114,99,104,101,115,116,114,97,116,111,114,95,105,110,116,101,103,114,97,116,105,111,110,95,116,101,115,116,115,46,109,110,99,115]);
-    let result_data: proc.ProcessResult = test_suite(ctx, suite, lib);
+    let result_data: proc.ProcessResult = test_suite(checked, suite, lib);
     if !complete(result_data) || !platform.test_passed(result_data.stdout) {
         return app.ApplicationExit { stdout: result_data.stdout, stderr: result_data.stderr, exit_code: 4 };
     }
-    let final_selection: platform.Selection = resolve(ctx);
+    let final_selection: platform.Selection = resolve(checked);
     if final_selection.path.len == 0 {
         return app.failure([80,108,97,116,102,111,114,109,32,114,101,118,97,108,105,100,97,116,105,111,110,32,117,110,97,118,97,105,108,97,98,108,101,10], 5);
     }

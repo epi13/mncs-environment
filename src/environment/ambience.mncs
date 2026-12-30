@@ -94,6 +94,23 @@ fn block_planned_bytes(blk: ContextBlock, mode: u64) -> (result: u64) {
     return select(mode == 0, blk.expanded_bytes, select(mode == 1, blk.full_handle_bytes, blk.minimal_handle_bytes));
 }
 
+// Seven layers of at most 16384 bytes each. Reject inconsistent
+// accounting before arithmetic, including direct calls to the reducer.
+record ByteTotal { valid: bool, bytes: u64 }
+
+fn add_layer(total: u64, size: u64) -> (result: ByteTotal) {
+    if total >= 98305 { return ByteTotal { valid: false, bytes: total }; }
+    if size >= 16385 { return ByteTotal { valid: false, bytes: total }; }
+    return ByteTotal { valid: true, bytes: total + size };
+}
+
+fn replace_layer(total: u64, old: u64, amount: u64) -> (result: ByteTotal) {
+    if old > total || amount > old { return ByteTotal { valid: false, bytes: total }; }
+    let saving: u64 = old - amount;
+    if saving > total { return ByteTotal { valid: false, bytes: total }; }
+    return ByteTotal { valid: true, bytes: total - saving };
+}
+
 fn plan_context_budget(
     blocks: [ContextBlock; up_to 7],
     healthy_limit: u64,
@@ -117,16 +134,17 @@ fn plan_context_budget(
         let m: u64 = select_block_mode(b, 0, healthy_limit, degraded_limit, total_limit, attention_limit);
         let size: u64 = block_planned_bytes(b, m);
         let fits: bool = size <= select(b.degraded, degraded_limit, healthy_limit);
+        let sum: ByteTotal = add_layer(base.final_total_bytes, select(fits, size, 0));
         next base = ContextBudgetPlan { ..base,
-            valid: base.valid && fits,
+            valid: base.valid && fits && sum.valid,
             modes: replace(base.modes, i, m),
-            final_total_bytes: base.final_total_bytes + select(fits, size, 0)
+            final_total_bytes: sum.bytes
         };
     }
     if !base.valid { return base; }
     let full: ContextBudgetPlan = reduce_context(blocks, base, total_limit, 1);
     let compact: ContextBudgetPlan = reduce_context(blocks, full, total_limit, 2);
-    return ContextBudgetPlan { ..compact, valid: compact.final_total_bytes <= total_limit };
+    return ContextBudgetPlan { ..compact, valid: compact.valid && compact.final_total_bytes <= total_limit };
 }
 
 // Preserve input order and stop reducing as soon as the packet fits.
@@ -138,9 +156,11 @@ fn reduce_context(blocks: [ContextBlock; up_to 7], plan: ContextBudgetPlan,
         let size: u64 = block_planned_bytes(blocks[i], mode);
         let use_handle: bool = state.final_total_bytes > limit && state.modes[i] < mode && size < old;
         let chosen: u64 = select(use_handle, mode, state.modes[i]);
+        let sum: ByteTotal = replace_layer(state.final_total_bytes, old, select(use_handle, size, old));
         next state = ContextBudgetPlan { ..state,
-            modes: replace(state.modes, i, chosen),
-            final_total_bytes: state.final_total_bytes - old + select(use_handle, size, old)
+            valid: state.valid && sum.valid,
+            modes: replace(state.modes, i, select(sum.valid, chosen, state.modes[i])),
+            final_total_bytes: sum.bytes
         };
     }
     return state;

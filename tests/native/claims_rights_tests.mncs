@@ -85,3 +85,20 @@ test handoff_cannot_split_overlapping_scopes() -> (result: TestResult) {
     return from_assertion(equals_bool(true, a.ok && b.ok && !split.ok
         && split.conflict_idx == 0 && split.table.entries[1].owner_session_hash == 100, 50105));
 }
+
+test last_slot_and_generation_never_wrap() -> (result: TestResult) {
+    let seed: claims.AcquireResult = claims.acquire_claim(claims.claim_table_empty(), 1, 10, 2, true, 100, 50, 10);
+    let live: claims.WorkspaceClaim = seed.table.entries[0];
+    let almost: claims.ClaimTable = claims.ClaimTable { entries: [live; 16], count: 15 };
+    let last: claims.AcquireResult = claims.acquire_claim(almost, 2, 20, 2, true, 200, 60, 10);
+    let full: claims.AcquireResult = claims.acquire_claim(last.table, 3, 30, 2, true, 300, 60, 10);
+    let outside: claims.AcquireResult = claims.transfer_claim(last.table, 16, 1, 300, 70, 200, 20);
+    let old: claims.WorkspaceClaim = claims.WorkspaceClaim { ..live, generation: 18446744073709551614 };
+    let aging: claims.ClaimTable = claims.ClaimTable { entries: [old; 16], count: 1 };
+    let final: claims.AcquireResult = claims.acquire_claim(aging, 1, 10, 2, true, 100, 80, 50);
+    let blocked: claims.AcquireResult = claims.transfer_claim(final.table, 0, 18446744073709551615, 300, 90, 100, 51);
+    let fresh: claims.AcquireResult = claims.acquire_claim(final.table, 1, 10, 2, true, 300, 100, 80);
+    return from_assertion(equals_bool(true, last.ok && last.claim_idx == 15 && last.table.count == 16
+        && !full.ok && !outside.ok && final.ok && final.table.entries[0].generation == 18446744073709551615
+        && !blocked.ok && fresh.ok && fresh.claim_idx == 1 && fresh.table.entries[1].generation == 1, 50106));
+}

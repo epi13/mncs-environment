@@ -345,7 +345,22 @@ fn summarize(request: ReadinessSummaryRequestV1) -> (result: ReadinessSummaryRes
     };
 }
 
+fn invalid_projection() -> (result: ReadinessSummaryOutputV1) {
+    return ReadinessSummaryOutputV1 {
+        schema_version: result_schema(), valid: false, status: output_blocked(),
+        available_count: 0, unavailable_count: 0, unknown_count: 0,
+        required_unavailable: [], required_unavailable_count: 0,
+        required_unknown: [], required_unknown_count: 0, blocking: [], blocking_count: 0
+    };
+}
+
 fn output_projection(state: ReadinessSummaryResultV1) -> (result: ReadinessSummaryOutputV1) {
+    let missing: u64 = state.required_unavailable_count;
+    let unknown: u64 = state.required_unknown_count;
+    let blocked: u64 = state.blocking_count;
+    if missing >= 257 { return invalid_projection(); }
+    if unknown >= 257 { return invalid_projection(); }
+    if blocked >= 770 { return invalid_projection(); }
     return ReadinessSummaryOutputV1 {
         schema_version: state.schema_version,
         valid: state.valid,
@@ -353,11 +368,11 @@ fn output_projection(state: ReadinessSummaryResultV1) -> (result: ReadinessSumma
         available_count: state.available_count,
         unavailable_count: state.unavailable_count,
         unknown_count: state.unknown_count,
-        required_unavailable: state.required_unavailable[0..state.required_unavailable_count],
+        required_unavailable: state.required_unavailable[0..missing],
         required_unavailable_count: state.required_unavailable_count,
-        required_unknown: state.required_unknown[0..state.required_unknown_count],
+        required_unknown: state.required_unknown[0..unknown],
         required_unknown_count: state.required_unknown_count,
-        blocking: state.blocking[0..state.blocking_count],
+        blocking: state.blocking[0..blocked],
         blocking_count: state.blocking_count
     };
 }
@@ -370,6 +385,7 @@ fn readiness_summary_app_v1(context: ApplicationContext) -> (result: Application
     if !context_is_bounded(context) || context.argv_count != 2 {
         return failure([105, 110, 118, 97, 108, 105, 100, 32, 114, 101, 97, 100, 105, 110, 101, 115, 115, 32, 115, 117, 109, 109, 97, 114, 121, 32, 114, 101, 113, 117, 101, 115, 116], 2);
     }
+    if context.argv.len != 2 { return failure([97,114,103,118], 2); }
     let request: ReadinessSummaryRequestV1 = structured_read(context.argv[0], request_schema());
     let state: ReadinessSummaryResultV1 = summarize(request);
     let result: ReadinessSummaryOutputV1 = output_projection(state);

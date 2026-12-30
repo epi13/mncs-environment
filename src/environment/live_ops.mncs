@@ -211,9 +211,8 @@ fn parse_checkpoint_step(raw: [byte; up_to 64]) -> (result: u64) {
         return 999;
     }
     let last: u64 = raw[15] as u64;
-    if last < 48 || last > 57 {
-        return 999;
-    }
+    if last < 48 { return 999; }
+    if last > 57 { return 999; }
     let step: u64 = last - 48;
     if !fsd.bytes_eq_64(raw, checkpoint_payload(step)) { return 999; }
     return step;
@@ -229,13 +228,18 @@ fn evaluate_entry_authorization(writable_requested: bool, write_authorized: bool
 
 // --- Milestone A: Real Workspace Discovery & Live Environment Entry ---
 
+fn has_project_prefix(raw: [byte; up_to 64]) -> (result: bool) {
+    if raw.len < 2 { return false; }
+    return raw[0] == 123;
+}
+
 fn discover_live_workspace() -> (result: LiveWorkspaceObservation)
     capability fs_root
     effect fs_list authorized_by fs_root
     effect fs_read authorized_by fs_root
 {
     let proj_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_project_json());
-    let has_proj: bool = proj_raw.len >= 2 && proj_raw[0] == 123;
+    let has_proj: bool = has_project_prefix(proj_raw);
 
     let view_raw: [byte; up_to 64] = fsd.fs_read_regular_64(name_project_view());
     let has_view: bool = view_raw.len >= 2;
@@ -390,6 +394,11 @@ fn env_live_checkpoint(step_digit: u64) -> (result: fsd.DurableOpReceipt)
     );
 }
 
+fn checkpoint_successor(step: u64) -> (result: u64) {
+    if step >= 9 { return 999; }
+    return step + 1;
+}
+
 fn env_live_continue(expected_step: u64, write_authorized: bool) -> (result: LiveContinueReceipt)
     capability fs_root
     effect fs_list authorized_by fs_root
@@ -411,7 +420,8 @@ fn env_live_continue(expected_step: u64, write_authorized: bool) -> (result: Liv
         };
     }
     let cur_step: u64 = parse_checkpoint_step(chk_raw);
-    if cur_step >= 9 || cur_step != expected_step {
+    let next_s: u64 = checkpoint_successor(cur_step);
+    if next_s == 999 || cur_step != expected_step {
         // Refuse corrupt or stale checkpoint replay!
         return LiveContinueReceipt {
             recovered: false, refusal_code: 3, session_valid: true,
@@ -424,7 +434,6 @@ fn env_live_continue(expected_step: u64, write_authorized: bool) -> (result: Liv
             checkpoint_step: cur_step, next_step: cur_step, sync_barriers: 0
         };
     }
-    let next_s: u64 = cur_step + 1;
     let rec: fsd.DurableOpReceipt = fsd.fs_durable_replace(
         name_checkpoint_file(),
         name_checkpoint_tmp(),
@@ -453,7 +462,25 @@ fn has_passing_selection(output: [byte; up_to 1024]) -> (result: bool) {
     iterate i over header carrying matches: bool = true {
         next matches = matches && header[i] == output[i];
     }
-    return matches && output[header.len] >= 49 && output[header.len] <= 57;
+    return matches && positive_digit_at(output, header.len);
+}
+
+fn positive_digit_at(output: [byte; up_to 1024], index: u64) -> (result: bool) {
+    if index >= output.len { return false; }
+    let digit: byte = output[index];
+    return digit >= 49 && digit <= 57;
+}
+
+// Durable replacement performs at most two fs_sync_at calls. Each
+// contributes one barrier. An impossible receipt cannot support success.
+record BarrierCount { valid: bool, total: u64 }
+
+fn barrier_count(projection: u64, doctor: u64, receipt: u64) -> (result: BarrierCount) {
+    let invalid: BarrierCount = BarrierCount { valid: false, total: 0 };
+    if projection >= 3 { return invalid; }
+    if doctor >= 3 { return invalid; }
+    if receipt >= 3 { return invalid; }
+    return BarrierCount { valid: true, total: projection + doctor + receipt };
 }
 
 fn env_live_maintain_and_verify(
@@ -497,15 +524,16 @@ fn env_live_maintain_and_verify(
 
     // 3. Native Test execution via explicit-argv process_run
     if !obs.has_test_suite {
+        let syncs: BarrierCount = barrier_count(proj_rec.sync_barriers, doc_rec.sync_barriers, 0);
         return LiveMaintainVerifyReceipt {
-            projection_regenerated: proj_rec.status == 0 && proj_rec.verified_readback,
+            projection_regenerated: syncs.valid && proj_rec.status == 0 && proj_rec.verified_readback,
             readme_preserved: readme_ok,
             doctor_before: doc_before,
             doctor_after: doc_after,
             test_discovered: false,
             test_exit_code: -1,
             test_assertions_verified: false,
-            total_sync_barriers: proj_rec.sync_barriers + doc_rec.sync_barriers,
+            total_sync_barriers: syncs.total,
             test_duration_ms: 0
         };
     }
@@ -537,15 +565,16 @@ fn env_live_maintain_and_verify(
         false
     );
 
+    let barriers: BarrierCount = barrier_count(proj_rec.sync_barriers, doc_rec.sync_barriers, trec.sync_barriers);
     return LiveMaintainVerifyReceipt {
-        projection_regenerated: proj_rec.status == 0 && proj_rec.verified_readback,
+        projection_regenerated: barriers.valid && proj_rec.status == 0 && proj_rec.verified_readback,
         readme_preserved: readme_ok,
         doctor_before: doc_before,
         doctor_after: doc_after,
         test_discovered: true,
         test_exit_code: pres.exit_code,
-        test_assertions_verified: verified && trec.status == 0 && trec.verified_readback,
-        total_sync_barriers: proj_rec.sync_barriers + doc_rec.sync_barriers + trec.sync_barriers,
+        test_assertions_verified: barriers.valid && verified && trec.status == 0 && trec.verified_readback,
+        total_sync_barriers: barriers.total,
         test_duration_ms: pres.duration_ms
     };
 }

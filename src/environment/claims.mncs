@@ -147,8 +147,11 @@ fn acquire_claim(
         next idx = select(j < idx && reusable, j, idx);
     }
     if idx >= 16 { return denied; }
-    let count: u64 = select(idx == table.count, table.count + 1, table.count);
-    let generation: u64 = select(idx == table.count, 0, table.entries[idx].generation) + 1;
+    // The candidate is either a recycled slot or the first unused slot.
+    let count: u64 = select(idx == table.count, idx + 1, table.count);
+    let prior: u64 = select(idx == table.count, 0, table.entries[idx].generation);
+    if prior >= 18446744073709551615 { return denied; }
+    let generation: u64 = prior + 1;
     let c: WorkspaceClaim = WorkspaceClaim {
         active: true,
         repo_hash: repo_hash,
@@ -177,7 +180,7 @@ fn transfer_claim(
     caller_session_hash: u64,
     now_ms: i64
 ) -> (result: AcquireResult) {
-    if claim_idx >= table.count || table.count > 16 || new_expires_at_ms <= now_ms {
+    if claim_idx >= 16 || claim_idx >= table.count || table.count > 16 || new_expires_at_ms <= now_ms {
         return AcquireResult { ok: false, table: table, claim_idx: 16, conflict_idx: 16 };
     }
     let c: WorkspaceClaim = table.entries[claim_idx];

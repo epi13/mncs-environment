@@ -74,3 +74,17 @@ test prioritize_project_verification_in_bounded_context() -> (result: TestResult
     return from_assertion(equals_bool(true, check < local && local < dependency
         && foreign_test == dependency, 50204));
 }
+
+test bounded_layer_accounting() -> (result: TestResult) {
+    let large: amb.ContextBlock = amb.ContextBlock { expanded_bytes: 16384, full_handle_bytes: 2048, minimal_handle_bytes: 128, attention_count: 0, degraded: false };
+    let plan: amb.ContextBudgetPlan = amb.plan_context_budget([large; 7], 16384, 16384, 16384, 1);
+    let max: amb.ByteTotal = amb.add_layer(98304, 16384);
+    let too_many: amb.ByteTotal = amb.add_layer(98305, 1);
+    let oversized: amb.ByteTotal = amb.add_layer(0, 16385);
+    let inconsistent: amb.ByteTotal = amb.replace_layer(10, 11, 1);
+    let growth: amb.ByteTotal = amb.replace_layer(10, 9, 10);
+    let zero: amb.ByteTotal = amb.replace_layer(18446744073709551615, 18446744073709551615, 0);
+    return from_assertion(equals_bool(true, plan.valid && plan.final_total_bytes == 14336 && plan.modes[6] == 1
+        && max.valid && max.bytes == 114688 && !too_many.valid && !oversized.valid
+        && !inconsistent.valid && !growth.valid && zero.valid && zero.bytes == 0, 50210));
+}
