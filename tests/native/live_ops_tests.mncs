@@ -6,6 +6,18 @@ use mncs.test.assertions;
 use mncs.test.suite;
 use mncs.environment.live_ops.v1 as ops;
 
+test checkpoint_initialization_never_rewinds() -> (result: TestResult) {
+    let first: [byte; up_to 64] = ops.checkpoint_payload(1);
+    return from_assertion(equals_bool(true,
+        ops.checkpoint_initialization(false, false, [], 1) == 0
+        && ops.checkpoint_initialization(true, false, first, 1) == 1
+        && ops.checkpoint_initialization(true, false, ops.checkpoint_payload(2), 1) == 2
+        && ops.checkpoint_initialization(true, false, [], 1) == 2
+        && ops.checkpoint_initialization(false, true, [], 1) == 2
+        && ops.checkpoint_initialization(true, true, first, 1) == 2
+        && ops.checkpoint_initialization(true, false, [69], 1) == 2, 50005));
+}
+
 test session_checkpoint_and_authorization_invariants() -> (result: TestResult) {
     // 1. Valid vs invalid session record bytes
     let good_sess: [byte; up_to 64] = ops.active_session_payload();

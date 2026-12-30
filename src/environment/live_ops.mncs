@@ -346,6 +346,17 @@ fn env_live_enter(writable_requested: bool, write_authorized: bool) -> (result: 
 
 // --- Milestone B: Durable Checkpointing & Cold-Process Campaign Continuation ---
 
+// The granted workspace is single-writer. Only an absent target admits
+// initialization. A repeat must read the exact durable record without a
+// rewrite. A staging file, malformed record or later step needs reconciliation.
+fn checkpoint_initialization(present: bool, staged: bool, raw: [byte; up_to 64],
+    requested: u64) -> (result: u64) {
+    if requested > 9 || staged { return 2; }
+    if !present && raw.len == 0 { return 0; }
+    if present && parse_checkpoint_step(raw) == requested { return 1; }
+    return 2;
+}
+
 fn env_live_checkpoint(step_digit: u64) -> (result: fsd.DurableOpReceipt)
     capability fs_root
     effect fs_list authorized_by fs_root
@@ -357,6 +368,17 @@ fn env_live_checkpoint(step_digit: u64) -> (result: fsd.DurableOpReceipt)
         return fsd.DurableOpReceipt {
             status: 1, pre_generation: 0, post_generation: 0,
             entry_index: 1024, bytes_written: 0, sync_barriers: 0, verified_readback: false
+        };
+    }
+    let index: u64 = fsd.fs_find_entry(name_checkpoint_file());
+    let current: [byte; up_to 64] = fsd.fs_read_regular_64(name_checkpoint_file());
+    let decision: u64 = checkpoint_initialization(index < 1024,
+        fsd.fs_find_entry(name_checkpoint_tmp()) < 1024, current, step_digit);
+    if decision != 0 {
+        let generation: u64 = fs_generation();
+        return fsd.DurableOpReceipt {
+            status: select(decision == 1, 0, 3), pre_generation: generation, post_generation: generation,
+            entry_index: index, bytes_written: 0, sync_barriers: 0, verified_readback: decision == 1
         };
     }
     return fsd.fs_durable_replace(

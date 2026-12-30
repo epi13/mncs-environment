@@ -107,7 +107,7 @@ jobs:
             "${cmd[@]}" </dev/null > "target/receipts/${cmd[1]}.json"
           done < <(jq -r '.contracts.tests[].command.argv|@tsv' .mncs/project.json)
           test "$(find tests/native -name '*.mncs' | wc -l)" -eq 10
-          jq -se 'length==10 and ([.[].summary.passed]|add)==42 and all(.[];.verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*.json
+          jq -se 'length==10 and ([.[].summary.passed]|add)==46 and all(.[];.verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*.json
           # Exercise the plain CLI in a separate, disposable workspace.
           mkdir "$root/plain"
           printf '{}' > "$root/plain/project.json"
@@ -136,16 +136,24 @@ jobs:
           }
           run_env enter > "$root/packet"
           grep -Fq je-17ba8957e1a2 "$root/packet"
-          run_env checkpoint
+          run_env checkpoint | jq -e '.persisted and .sync_barriers==2'
+          original=$(stat -c '%i:%y' "$root/store/env-checkpoint.dat")
+          run_env checkpoint | jq -e '.persisted and .sync_barriers==0'
+          test "$(stat -c '%i:%y' "$root/store/env-checkpoint.dat")" = "$original"
           printf 'EC01:XXXX:000001' > "$root/store/env-checkpoint.dat"
           if run_env resume > "$root/refusal"; then exit 1; else test "$?" = 5; fi
           jq -e '.error=="checkpoint_stale_or_corrupt"' "$root/refusal"
           test "$(cat "$root/store/env-checkpoint.dat")" = 'EC01:XXXX:000001'
           run_env status | jq -e '.active_session and (.checkpoint_valid | not)'
+          if run_env checkpoint; then exit 1; else test "$?" = 4; fi
+          test "$(cat "$root/store/env-checkpoint.dat")" = 'EC01:XXXX:000001'
+          mv "$root/store/env-checkpoint.dat" "$root/corrupt-checkpoint"
           run_env checkpoint
           run_env resume > "$root/resumed"
           test "$(cat "$root/store/env-checkpoint.dat")" = 'EC01:STEP:000002'
           if run_env resume; then exit 1; else test "$?" = 5; fi
+          if run_env checkpoint; then exit 1; else test "$?" = 4; fi
+          test "$(cat "$root/store/env-checkpoint.dat")" = 'EC01:STEP:000002'
           cmp "$root/packet" "$root/resumed"
           run_env knowledge > "$root/read"
           cmp "$root/read" "$root/packet"
