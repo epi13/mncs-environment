@@ -10,7 +10,7 @@ use mncs.environment.platform_checkout.v1 as platform;
 
 test session_lifecycle_scratch_and_handoff() -> (result: TestResult) {
     let s0: env_sess.EnvironmentSession = env_sess.session_enter(
-        [115, 49], [105, 49], [97, 103, 101, 110, 116, 45, 97], 1
+        [115, 49], [105, 49], [97, 103, 101, 110, 116, 45, 97], [80], 1
     );
     let s1: env_sess.EnvironmentSession = env_sess.scratch_allocate(s0, [99, 97, 114, 103, 111], 65536);
     // Checkpoint retains scratch
@@ -18,12 +18,12 @@ test session_lifecycle_scratch_and_handoff() -> (result: TestResult) {
     // Handoff to agent-b retains scratch
     let s3: env_sess.EnvironmentSession = env_sess.session_handoff(s2, [97, 103, 101, 110, 116, 45, 98]);
     // Unauthorized agent-c refused continuation
-    let s_deny: env_sess.EnvironmentSession = env_sess.session_continue(s3, [97, 103, 101, 110, 116, 45, 99]);
+    let s_deny: env_sess.EnvironmentSession = env_sess.session_continue(s3, grant_for(s3, [97, 103, 101, 110, 116, 45, 99]));
     // Authorized agent-b resumes and completes -> scratch auto-cleaned
-    let s4: env_sess.EnvironmentSession = env_sess.session_continue(s3, [97, 103, 101, 110, 116, 45, 98]);
+    let s4: env_sess.EnvironmentSession = env_sess.session_continue(s3, grant_for(s3, [97, 103, 101, 110, 116, 45, 98]));
     let s5: env_sess.EnvironmentSession = env_sess.session_complete(s4);
     // Completed session refuses further continuation
-    let s_term: env_sess.EnvironmentSession = env_sess.session_continue(s5, [97, 103, 101, 110, 116, 45, 98]);
+    let s_term: env_sess.EnvironmentSession = env_sess.session_continue(s5, grant_for(s5, [97, 103, 101, 110, 116, 45, 98]));
 
     return from_assertion(equals_bool(
         true,
@@ -104,11 +104,49 @@ test platform_verification_requires_evidence() -> (result: TestResult) {
 }
 
 test intent_survives_replacement_and_distinguishes_work() -> (result: TestResult) {
-    let first: env_sess.EnvironmentSession = env_sess.session_enter([1], [7], [97], 1);
-    let next_session: env_sess.EnvironmentSession = env_sess.session_enter([2], [7], [98], 1);
-    let other: env_sess.EnvironmentSession = env_sess.session_enter([1], [8], [97], 1);
+    let first: env_sess.EnvironmentSession = env_sess.session_enter([1], [7], [97], [80], 1);
+    let next_session: env_sess.EnvironmentSession = env_sess.session_enter([2], [7], [98], [80], 1);
+    let other: env_sess.EnvironmentSession = env_sess.session_enter([1], [8], [97], [80], 1);
     return from_assertion(equals_bool(true,
         first.session_id_hex != next_session.session_id_hex
         && first.intent_id_hex == next_session.intent_id_hex
         && first.intent_id_hex != other.intent_id_hex, 99121));
+}
+
+fn grant_for(s: env_sess.EnvironmentSession, consumer: [byte; up_to 256]) -> (result: env_sess.ContinuationGrant) {
+    return env_sess.ContinuationGrant {
+        session: s.session_id_hex, intent: s.intent_id_hex, generation: s.generation,
+        owner: [80], actor: [80], consumer: consumer, permitted: true, delegated: false
+    };
+}
+
+test replacement_retains_owner_and_fences_grant_replay() -> (result: TestResult) {
+    let s: env_sess.EnvironmentSession = env_sess.session_checkpoint(env_sess.session_enter([1], [7], [97], [80], 1));
+    let g: env_sess.ContinuationGrant = grant_for(s, [98]);
+    let resumed: env_sess.EnvironmentSession = env_sess.session_continue(s, g);
+    let replay: env_sess.EnvironmentSession = env_sess.session_continue(resumed, g);
+    let done: env_sess.EnvironmentSession = env_sess.session_complete(resumed);
+    return from_assertion(equals_bool(true,
+        resumed.last_transition_ok && resumed.consumer == [98] && resumed.owner_principal == s.owner_principal
+        && resumed.intent_id_hex == s.intent_id_hex && resumed.generation == s.generation + 1
+        && !replay.last_transition_ok && replay.generation == resumed.generation
+        && env_sess.continuation_reason(done, grant_for(done, [99])) == 4, 99122));
+}
+
+test exact_principal_delegation_and_missing_identity() -> (result: TestResult) {
+    let s: env_sess.EnvironmentSession = env_sess.session_enter([1], [7], [97], [80], 1);
+    let g: env_sess.ContinuationGrant = grant_for(s, [97]);
+    let other: env_sess.ContinuationGrant = env_sess.ContinuationGrant { ..g, actor: [81] };
+    let delegated: env_sess.ContinuationGrant = env_sess.ContinuationGrant { ..other, delegated: true };
+    let successor: env_sess.EnvironmentSession = env_sess.session_continue(s, delegated);
+    let unbound: env_sess.EnvironmentSession = env_sess.EnvironmentSession { ..s, owner_principal: [] };
+    return from_assertion(equals_bool(true,
+        env_sess.continuation_reason(s, other) == 3
+        && env_sess.continuation_reason(unbound, delegated) == 1
+        && env_sess.continuation_reason(s, env_sess.ContinuationGrant { ..g, actor: [] }) == 1
+        && env_sess.continuation_reason(s, env_sess.ContinuationGrant { ..g, intent: [0;32] }) == 2
+        && env_sess.continuation_reason(s, env_sess.ContinuationGrant { ..g, session: [0;32] }) == 2
+        && env_sess.continuation_reason(s, env_sess.ContinuationGrant { ..delegated, permitted: false }) == 3
+        && env_sess.continuation_reason(s, env_sess.ContinuationGrant { ..delegated, owner: [81] }) == 3
+        && successor.last_transition_ok && successor.owner_principal == [80], 99123));
 }

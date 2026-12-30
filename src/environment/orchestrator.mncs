@@ -127,6 +127,7 @@ fn env_enter_and_preflight(
         [101, 110, 118, 45, 115, 101, 115, 115, 105, 111, 110],
         [101, 110, 118, 45, 105, 110, 116, 101, 110, 116],
         consumer_id,
+        [], // Discovery has no authenticated principal and cannot authorize resumption.
         select(writable_declared, 1, 0)
     );
     let proj: env_ws.ProjectCheckout = env_ws.ProjectCheckout {
@@ -162,12 +163,12 @@ fn env_enter_and_preflight(
     let empty_claims: env_claims.ClaimTable = env_claims.claim_table_empty();
     let acq: env_claims.AcquireResult = env_claims.acquire_claim(
         empty_claims, proj.repo_hash, proj.checkout_hash,
-        select(project_kind == 3, 4, 2), true, sess.consumer_hash, now_ms +% 3600000, now_ms
+        select(project_kind == 3, 4, 2), true, env_sess.fnv1a_bytes(sess.consumer), now_ms +% 3600000, now_ms
     );
     let claims_for_check: env_claims.ClaimTable = select(project_kind == 2, empty_claims, acq.table);
     let pre: env_claims.PreflightDecision = env_claims.preflight_effect(
         claims_for_check, proj.repo_hash, proj.checkout_hash, project_kind,
-        sess.consumer_hash, sel.writable_allowed, false, now_ms
+        env_sess.fnv1a_bytes(sess.consumer), sel.writable_allowed, false, now_ms
     );
 
     let ready: env_amb.ReadinessDecision = env_amb.classify_readiness(env_amb.ReadinessInput {

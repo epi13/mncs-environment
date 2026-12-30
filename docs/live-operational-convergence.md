@@ -59,3 +59,25 @@ Test evidence. It does not deploy a service or change installed sessions.
 
 Rollback by using the previous CLI checkout with an independent workspace.
 Preserve the archive and original Test reports for recovery.
+
+## Continuation and publication boundary
+
+Control supplies the authenticated owner at entry. The native session consumes a
+Rights decision bound to the exact session, intent, generation, owner, actor and
+consumer. Only the provider may construct this projection. A change of consumer
+does not change ownership. A different principal needs explicit delegation.
+Discovery has no principal binding. Never infer one from a consumer label.
+An unbound historical record needs a verified owner association from Control.
+Terminal records remain evidence for a new session. They cannot issue handoffs.
+Persist the returned transition only under the same generation fence.
+
+The single-writer CLI initializes an absent checkpoint. An exact repeat returns
+the existing record with zero new sync barriers. A pending stage, changed step
+or corrupt record refuses initialization. Preserve it for reconciliation.
+After a lost resume response, inspect the durable step before requesting any
+further transition. Do not reinitialize an advanced workspace.
+
+The CLI grant is scoped to its filesystem workspace. Running it does not
+recover an installed Control session or issue a Rights grant. Operational
+adoption requires the installed provider to supply the authenticated binding
+and publish the fenced transition through Store.

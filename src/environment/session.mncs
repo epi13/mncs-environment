@@ -29,12 +29,15 @@ record ScratchAllocation {
 record EnvironmentSession {
     session_id_hex: [byte; 32],
     intent_id_hex: [byte; 32],
-    consumer_hash: u64,
+    // Consumer labels are routing data. Only a provider-bound principal can
+    // authorize continuity across labels.
+    consumer: [byte; up_to 256],
+    owner_principal: [byte; up_to 256],
     lifecycle: u64,
     generation: u64,
     writable_repo_count: u64,
     scratch: ScratchAllocation,
-    handoff_target_hash: u64,
+    handoff_target: [byte; up_to 256],
     last_transition_ok: bool
 }
 
@@ -60,6 +63,7 @@ fn session_enter(
     session_seed: [byte; up_to 1024],
     intent_seed: [byte; up_to 1024],
     consumer_id: [byte; up_to 256],
+    authenticated_principal: [byte; up_to 256],
     writable_repo_count: u64
 ) -> (result: EnvironmentSession) {
     let dig: [byte; 32] = sha256.digest_standard(session_seed);
@@ -69,33 +73,55 @@ fn session_enter(
     return EnvironmentSession {
         session_id_hex: sid,
         intent_id_hex: iid,
-        consumer_hash: fnv1a_bytes(consumer_id),
+        consumer: consumer_id,
+        owner_principal: authenticated_principal,
         lifecycle: 0,
         generation: 1,
         writable_repo_count: writable_repo_count,
         scratch: ScratchAllocation { active: false, cleaned: false, label_hash: 0, bytes_reserved: 0 },
-        handoff_target_hash: 0,
+        handoff_target: [],
         last_transition_ok: true
     };
 }
 
-// Continue an existing active, checkpointed, or handed-off session.
-// Completed (3) and failed (4) sessions are terminal and refuse continuation.
-fn session_continue(sess: EnvironmentSession, consumer_id: [byte; up_to 256]) -> (result: EnvironmentSession) {
-    if sess.lifecycle == 3 || sess.lifecycle == 4 {
-        return EnvironmentSession { ..sess, last_transition_ok: false };
+// Trusted Control/Rights projection for one operation. Never decode this
+// from an agent's command arguments. The provider authenticates the actor,
+// evaluates scope and delegation, and fences publication at this generation.
+record ContinuationGrant {
+    session: [byte; 32],
+    intent: [byte; 32],
+    generation: u64,
+    owner: [byte; up_to 256],
+    actor: [byte; up_to 256],
+    consumer: [byte; up_to 256],
+    permitted: bool,
+    delegated: bool
+}
+
+// 0 admitted, 1 missing binding, 2 stale, 3 refused, 4 terminal,
+// 5 handoff target mismatch. A terminal session cannot issue a new handoff.
+fn continuation_reason(sess: EnvironmentSession, grant: ContinuationGrant) -> (result: u64) {
+    if sess.owner_principal.len == 0 || grant.actor.len == 0 || grant.owner.len == 0
+        || grant.consumer.len == 0 { return 1; }
+    if grant.session != sess.session_id_hex || grant.intent != sess.intent_id_hex
+        || grant.generation != sess.generation || sess.generation == 18446744073709551615 { return 2; }
+    if !grant.permitted || grant.owner != sess.owner_principal
+        || (grant.actor != grant.owner && !grant.delegated) { return 3; }
+    if sess.lifecycle > 2 { return 4; }
+    if sess.lifecycle == 2 && grant.consumer != sess.handoff_target && grant.consumer != sess.consumer {
+        return 5;
     }
-    let caller_h: u64 = fnv1a_bytes(consumer_id);
-    // Handoff allows either the original consumer or the named handoff target.
-    let authorized: bool = sess.lifecycle != 2
-        || caller_h == sess.consumer_hash
-        || caller_h == sess.handoff_target_hash;
-    if !authorized {
+    return 0;
+}
+
+fn session_continue(sess: EnvironmentSession, grant: ContinuationGrant) -> (result: EnvironmentSession) {
+    if continuation_reason(sess, grant) != 0 {
         return EnvironmentSession { ..sess, last_transition_ok: false };
     }
     return EnvironmentSession {
         ..sess,
-        consumer_hash: caller_h,
+        consumer: grant.consumer,
+        handoff_target: [],
         lifecycle: 0,
         generation: sess.generation +% 1,
         last_transition_ok: true
@@ -137,14 +163,14 @@ fn session_checkpoint(sess: EnvironmentSession) -> (result: EnvironmentSession) 
 
 // Handoff retains scratch allocations and records the receiving consumer.
 fn session_handoff(sess: EnvironmentSession, target_consumer: [byte; up_to 256]) -> (result: EnvironmentSession) {
-    if sess.lifecycle != 0 && sess.lifecycle != 1 {
+    if target_consumer.len == 0 || sess.owner_principal.len == 0 || (sess.lifecycle != 0 && sess.lifecycle != 1) {
         return EnvironmentSession { ..sess, last_transition_ok: false };
     }
     return EnvironmentSession {
         ..sess,
         lifecycle: 2,
         generation: sess.generation +% 1,
-        handoff_target_hash: fnv1a_bytes(target_consumer),
+        handoff_target: target_consumer,
         last_transition_ok: true
     };
 }
