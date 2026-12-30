@@ -155,11 +155,10 @@ fn reduce_context(blocks: [ContextBlock; up_to 7], plan: ContextBudgetPlan,
         let old: u64 = block_planned_bytes(blocks[i], state.modes[i]);
         let size: u64 = block_planned_bytes(blocks[i], mode);
         let use_handle: bool = state.final_total_bytes > limit && state.modes[i] < mode && size < old;
-        let chosen: u64 = select(use_handle, mode, state.modes[i]);
         let sum: ByteTotal = replace_layer(state.final_total_bytes, old, select(use_handle, size, old));
         next state = ContextBudgetPlan { ..state,
             valid: state.valid && sum.valid,
-            modes: replace(state.modes, i, select(sum.valid, chosen, state.modes[i])),
+            modes: replace(state.modes, i, select(use_handle && sum.valid, mode, state.modes[i])),
             final_total_bytes: sum.bytes
         };
     }
