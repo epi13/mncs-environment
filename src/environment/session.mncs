@@ -64,7 +64,8 @@ fn session_enter(
 ) -> (result: EnvironmentSession) {
     let dig: [byte; 32] = sha256.digest_standard(session_seed);
     let sid: [byte; 32] = hex.encode_fingerprint_32(dig);
-    let iid: [byte; 32] = encode_second_half_32(dig);
+    // Replacement sessions retain the intent supplied by the caller.
+    let iid: [byte; 32] = encode_second_half_32(sha256.digest_standard(intent_seed));
     return EnvironmentSession {
         session_id_hex: sid,
         intent_id_hex: iid,

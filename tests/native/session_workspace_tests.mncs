@@ -102,3 +102,13 @@ test platform_verification_requires_evidence() -> (result: TestResult) {
         && !platform.test_passed([]);
     return from_assertion(equals_bool(true, ok, 41833));
 }
+
+test intent_survives_replacement_and_distinguishes_work() -> (result: TestResult) {
+    let first: env_sess.EnvironmentSession = env_sess.session_enter([1], [7], [97], 1);
+    let next_session: env_sess.EnvironmentSession = env_sess.session_enter([2], [7], [98], 1);
+    let other: env_sess.EnvironmentSession = env_sess.session_enter([1], [8], [97], 1);
+    return from_assertion(equals_bool(true,
+        first.session_id_hex != next_session.session_id_hex
+        && first.intent_id_hex == next_session.intent_id_hex
+        && first.intent_id_hex != other.intent_id_hex, 99121));
+}
