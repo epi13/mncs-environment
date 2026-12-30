@@ -107,7 +107,7 @@ jobs:
             "${cmd[@]}" </dev/null > "target/receipts/${cmd[1]}.json"
           done < <(jq -r '.contracts.tests[].command.argv|@tsv' .mncs/project.json)
           test "$(find tests/native -name '*.mncs' | wc -l)" -eq 10
-          jq -se 'length==10 and ([.[].summary.passed]|add)==58 and all(.[];.verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*.json
+          jq -se 'length==10 and ([.[].summary.passed]|add)==59 and all(.[];.verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*.json
           # Exercise the plain CLI in a separate, disposable workspace.
           mkdir "$root/plain"
           printf '{}' > "$root/plain/project.json"
@@ -140,6 +140,13 @@ jobs:
           original=$(stat -c '%i:%y' "$root/store/env-checkpoint.dat")
           run_env checkpoint | jq -e '.persisted and .sync_barriers==0'
           test "$(stat -c '%i:%y' "$root/store/env-checkpoint.dat")" = "$original"
+          printf 'EC01:STEP:000002' > "$root/store/env-checkpoint.dat.tmp"
+          if run_env resume > "$root/refusal"; then exit 1; else test "$?" = 5; fi
+          jq -e '.error=="checkpoint_reconciliation_required"' "$root/refusal"
+          test "$(cat "$root/store/env-checkpoint.dat.tmp")" = 'EC01:STEP:000002'
+          test "$(cat "$root/store/env-checkpoint.dat")" = 'EC01:STEP:000001'
+          test "$(stat -c '%i:%y' "$root/store/env-checkpoint.dat")" = "$original"
+          mv "$root/store/env-checkpoint.dat.tmp" "$root/held-checkpoint"
           printf 'EC01:XXXX:000001' > "$root/store/env-checkpoint.dat"
           if run_env resume > "$root/refusal"; then exit 1; else test "$?" = 5; fi
           jq -e '.error=="checkpoint_stale_or_corrupt"' "$root/refusal"

@@ -41,7 +41,7 @@ record LiveEntryReceipt {
 
 record LiveContinueReceipt {
     recovered: bool,
-    refusal_code: u64, // 0=ok, 1=no_session, 2=no_checkpoint, 3=stale_or_corrupt_checkpoint, 4=mutation_unauthorized, 5=publish_failed
+    refusal_code: u64, // 0=ok, 1=no_session, 2=no_checkpoint, 3=stale_or_corrupt_checkpoint, 4=mutation_unauthorized, 5=publish_failed, 6=publication_uncertain
     session_valid: bool,
     checkpoint_step: u64,
     next_step: u64,
@@ -399,6 +399,23 @@ fn checkpoint_successor(step: u64) -> (result: u64) {
     return step + 1;
 }
 
+// Pinned Platform uses 5 both before and after rename. Newer releases
+// distinguish post-rename failure (6) and stale staging (7). A failure
+// cannot establish that the old checkpoint is still current.
+fn checkpoint_publication(cur: u64, status: u64, verified: bool, barriers: u64) -> (result: LiveContinueReceipt) {
+    let successor: u64 = checkpoint_successor(cur);
+    let committed: bool = status == 0 && verified && barriers == 2 && successor != 999;
+    let uncertain: bool = !committed && (status == 0 || status >= 5);
+    return LiveContinueReceipt {
+        recovered: committed,
+        refusal_code: select(committed, 0, select(uncertain, 6, 5)),
+        session_valid: true,
+        checkpoint_step: cur,
+        next_step: select(committed, successor, select(uncertain, 999, cur)),
+        sync_barriers: barriers
+    };
+}
+
 fn env_live_continue(expected_step: u64, write_authorized: bool) -> (result: LiveContinueReceipt)
     capability fs_root
     effect fs_list authorized_by fs_root
@@ -434,6 +451,9 @@ fn env_live_continue(expected_step: u64, write_authorized: bool) -> (result: Liv
             checkpoint_step: cur_step, next_step: cur_step, sync_barriers: 0
         };
     }
+    if fsd.fs_find_entry(name_checkpoint_tmp()) < 1024 {
+        return checkpoint_publication(cur_step, 7, false, 0);
+    }
     let rec: fsd.DurableOpReceipt = fsd.fs_durable_replace(
         name_checkpoint_file(),
         name_checkpoint_tmp(),
@@ -441,14 +461,7 @@ fn env_live_continue(expected_step: u64, write_authorized: bool) -> (result: Liv
         16,
         true
     );
-    return LiveContinueReceipt {
-        recovered: rec.status == 0 && rec.verified_readback,
-        refusal_code: select(rec.status == 0 && rec.verified_readback, 0, 5),
-        session_valid: true,
-        checkpoint_step: cur_step,
-        next_step: select(rec.status == 0 && rec.verified_readback, next_s, cur_step),
-        sync_barriers: rec.sync_barriers
-    };
+    return checkpoint_publication(cur_step, rec.status, rec.verified_readback, rec.sync_barriers);
 }
 
 // --- Milestone C: Integrated Projection Maintenance, Doctor Repair & Test Execution ---

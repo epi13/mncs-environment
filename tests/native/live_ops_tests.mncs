@@ -86,3 +86,24 @@ test barrier_receipts_have_two_syncs_per_replacement() -> (result: TestResult) {
     return from_assertion(equals_bool(true, full.valid && full.total == 6 && partial.valid
         && partial.total == 2 && !a.valid && !b.valid && !c.valid, 50007));
 }
+
+test checkpoint_publication_preserves_uncertainty() -> (result: TestResult) {
+    let done: ops.LiveContinueReceipt = ops.checkpoint_publication(8, 0, true, 2);
+    let failed: ops.LiveContinueReceipt = ops.checkpoint_publication(8, 4, false, 0);
+    let legacy: ops.LiveContinueReceipt = ops.checkpoint_publication(8, 5, false, 2);
+    let renamed: ops.LiveContinueReceipt = ops.checkpoint_publication(8, 6, true, 1);
+    let unreadable: ops.LiveContinueReceipt = ops.checkpoint_publication(8, 6, false, 2);
+    let staged: ops.LiveContinueReceipt = ops.checkpoint_publication(8, 7, false, 0);
+    let incomplete: ops.LiveContinueReceipt = ops.checkpoint_publication(8, 0, true, 1);
+    let terminal: ops.LiveContinueReceipt = ops.checkpoint_publication(9, 0, true, 2);
+    return from_assertion(equals_bool(true,
+        done.recovered && done.next_step == 9 && done.refusal_code == 0
+        && !failed.recovered && failed.next_step == 8 && failed.refusal_code == 5
+        && !legacy.recovered && legacy.next_step == 999 && legacy.refusal_code == 6
+        && !renamed.recovered && renamed.next_step == 999 && renamed.refusal_code == 6
+        && renamed.checkpoint_step == 8 && renamed.sync_barriers == 1
+        && !unreadable.recovered && unreadable.next_step == 999
+        && !staged.recovered && staged.next_step == 999
+        && !incomplete.recovered && incomplete.next_step == 999
+        && !terminal.recovered && terminal.next_step == 999, 50007));
+}
