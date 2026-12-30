@@ -80,6 +80,11 @@ fn packet_id(packet: Packet) -> (result: [byte; up_to 71])
     effect structured_digest authorized_by receipts
 {
     let digest: [byte; up_to 64] = structured_digest(packet);
+    return format_packet_id(digest);
+}
+
+// Keep the guarded span on a stable input, separate from the provider effect.
+fn format_packet_id(digest: [byte; up_to 64]) -> (result: [byte; up_to 71]) {
     if digest.len < 32 { return []; }
     let seed: [byte; 32] = [0; 32];
     let bytes: [byte; 32] = copy_span(seed, 0, digest, 0, 32);

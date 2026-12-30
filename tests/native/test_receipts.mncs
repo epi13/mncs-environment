@@ -54,3 +54,15 @@ test check_suite_and_receipt_lengths_before_reading() -> (result: TestResult) {
         && !receipts.valid_suite([45,45]) && !receipts.digest_ok([]) && !receipts.digest_ok([97; 70])
         && !receipts.digest_ok([97; 71]) && receipts.digest_ok(receipt.evidence_id), 50501));
 }
+
+test packet_id_uses_exact_prefix() -> (result: TestResult) {
+    let prefix: [byte; 32] = [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31];
+    let expected: [byte; 71] = hex.format_sha256_id(prefix);
+    let padding: [byte; 64] = [255; 64];
+    let long: [byte; 64] = copy_span(padding, 0, prefix, 0, 32);
+    return from_assertion(equals_bool(true,
+        receipts.format_packet_id([]) == []
+        && receipts.format_packet_id([1; 31]) == []
+        && receipts.format_packet_id(prefix) == expected
+        && receipts.format_packet_id(long) == expected, 50502));
+}
