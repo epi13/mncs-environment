@@ -99,7 +99,7 @@ fn context_budget_plan_app_v1(context: ApplicationContext) -> (result: Applicati
     effect structured_read authorized_by environment_readiness
     effect structured_write authorized_by environment_readiness
 {
-    if !context_is_bounded(context) || context.argv_count != 2 {
+    if !context_is_bounded(context) || context.argv.len != 2 {
         return failure([105, 110, 118, 97, 108, 105, 100, 32, 99, 111, 110, 116, 101, 120, 116, 32, 98, 117, 100, 103, 101, 116, 32, 112, 108, 97, 110, 32, 114, 101, 113, 117, 101, 115, 116], 2);
     }
     let request: ContextBudgetRequestV1 = structured_read(context.argv[0], request_schema());

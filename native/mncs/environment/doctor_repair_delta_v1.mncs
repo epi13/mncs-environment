@@ -97,7 +97,7 @@ fn doctor_repair_delta_app_v1(context: ApplicationContext) -> (result: Applicati
     effect structured_read authorized_by environment_readiness
     effect structured_write authorized_by environment_readiness
 {
-    if !context_is_bounded(context) || context.argv_count != 2 {
+    if !context_is_bounded(context) || context.argv.len != 2 {
         return failure([105, 110, 118, 97, 108, 105, 100, 32, 68, 111, 99, 116, 111, 114, 32, 114, 101, 112, 97, 105, 114, 32, 100, 101, 108, 116, 97, 32, 114, 101, 113, 117, 101, 115, 116], 2);
     }
     let request: DoctorRepairDeltaRequestV1 = structured_read(context.argv[0], request_schema());

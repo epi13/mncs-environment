@@ -364,10 +364,9 @@ fn readiness_tokens_app_v1(context: ApplicationContext) -> (result: ApplicationE
     effect structured_read authorized_by environment_readiness
     effect structured_write authorized_by environment_readiness
 {
-    if !context_is_bounded(context) || context.argv_count < 2 {
+    if !context_is_bounded(context) || context.argv.len < 2 {
         return failure([114, 101, 97, 100, 105, 110, 101, 115, 115, 32, 116, 111, 107, 101, 110, 32, 97, 112, 112, 32, 114, 101, 113, 117, 105, 114, 101, 115, 32, 116, 119, 111, 32, 97, 114, 103, 117, 109, 101, 110, 116, 32, 112, 97, 116, 104, 115], 2);
     }
-    if context.argv.len < 2 { return failure([97,114,103,118], 2); }
     let request: ReadinessTokenRequestV1 = structured_read(context.argv[0], request_schema());
     let result: ReadinessTokenResultV1 = run_projection(request);
     let published: u64 = structured_write(context.argv[1], result_schema(), result);

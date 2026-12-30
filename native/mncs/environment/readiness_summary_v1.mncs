@@ -382,10 +382,9 @@ fn readiness_summary_app_v1(context: ApplicationContext) -> (result: Application
     effect structured_read authorized_by environment_readiness
     effect structured_write authorized_by environment_readiness
 {
-    if !context_is_bounded(context) || context.argv_count != 2 {
+    if !context_is_bounded(context) || context.argv.len != 2 {
         return failure([105, 110, 118, 97, 108, 105, 100, 32, 114, 101, 97, 100, 105, 110, 101, 115, 115, 32, 115, 117, 109, 109, 97, 114, 121, 32, 114, 101, 113, 117, 101, 115, 116], 2);
     }
-    if context.argv.len != 2 { return failure([97,114,103,118], 2); }
     let request: ReadinessSummaryRequestV1 = structured_read(context.argv[0], request_schema());
     let state: ReadinessSummaryResultV1 = summarize(request);
     let result: ReadinessSummaryOutputV1 = output_projection(state);
