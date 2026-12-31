@@ -174,3 +174,36 @@ fn evaluate_projections(
 fn capability_display_rank(writable_provider: bool, project_verification: bool) -> (result: u64) {
     return select(writable_provider, select(project_verification, 0, 1), 2);
 }
+
+// Continuous ambient Atlas orientation freshness & invalidation semantics.
+// state: 0=unchanged, 1=incremental_update, 2=full_refresh_required
+// reason_bits: 1=atlas_rev, 2=claim, 4=dependency, 8=compiler_gen, 16=capability, 32=verification
+record AmbientAtlasFreshness {
+    state: u64,
+    reconcile_required: bool,
+    reason_bits: u64,
+}
+
+fn evaluate_atlas_freshness(
+    atlas_rev_changed: bool,
+    claim_changed: bool,
+    dep_advanced: bool,
+    compiler_gen_changed: bool,
+    cap_changed: bool,
+    verify_changed: bool
+) -> (result: AmbientAtlasFreshness) {
+    let b0: u64 = select(atlas_rev_changed, 1, 0);
+    let b1: u64 = select(claim_changed, 2, 0);
+    let b2: u64 = select(dep_advanced, 4, 0);
+    let b3: u64 = select(compiler_gen_changed, 8, 0);
+    let b4: u64 = select(cap_changed, 16, 0);
+    let b5: u64 = select(verify_changed, 32, 0);
+    let bits: u64 = b0 + b1 + b2 + b3 + b4 + b5;
+    let needs_full: bool = atlas_rev_changed || compiler_gen_changed;
+    let state: u64 = select(bits == 0, 0, select(needs_full, 2, 1));
+    return AmbientAtlasFreshness {
+        state: state,
+        reconcile_required: bits != 0,
+        reason_bits: bits
+    };
+}

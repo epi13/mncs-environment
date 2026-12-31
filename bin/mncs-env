@@ -27,6 +27,67 @@
         "--"
       ]
     },
+    "ambient": {
+      "program": "@self",
+      "skip": 0,
+      "default_paths": {
+        "MNCS_NATIVE_APPLICATION_CACHE_DIR": {
+          "relative": "../../.mncs/cache"
+        }
+      },
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../apps/ambient.json"
+        },
+        "--grant-structured",
+        {
+          "prefix": "atlas_input=",
+          "relative": "../../mncs-atlas",
+          "override_env": "MNCS_ATLAS_ROOT"
+        },
+        "--step-budget",
+        "100000000",
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-atlas/src",
+          "override_env": "MNCS_ATLAS_SRC"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library",
+          "override_env": "MNCS_STDLIB_LIB"
+        },
+        "--"
+      ]
+    },
+    "ambient-atlas-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/ambient_atlas_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../src"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library",
+          "override_env": "MNCS_STDLIB_LIB"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
     "orientation-help-tests": {
       "program": "@self",
       "skip": 1,

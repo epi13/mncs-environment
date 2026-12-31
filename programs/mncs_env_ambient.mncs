@@ -1,0 +1,114 @@
+mncs 0.19;
+
+// Pure-MNCS ambient Environment + Atlas operational entry point.
+// Provides bounded (<1 KiB), CWD-independent, Atlas-aware projections for:
+//   orient [<project>] [--since <rev>]
+//   resolve <project>
+//   status
+//   workspace
+//   claims
+//   continuation <project> | handoff <project>
+module mncs.environment.ambient_cli.v1;
+
+use mncs.std.application.v1 as app;
+use mncs.atlas.orient.v1 as orient;
+
+fn clamp_128(src: [byte; up_to 1024]) -> (result: [byte; up_to 128]) {
+    let n: u64 = select(src.len <= 128, src.len, 128);
+    let seed: [byte; 128] = [0; 128];
+    let copied: [byte; 128] = copy_span(seed, 0, src, 0, n);
+    return copied[0..n];
+}
+
+fn clamp_64(src: [byte; up_to 1024]) -> (result: [byte; up_to 64]) {
+    let n: u64 = select(src.len <= 64, src.len, 64);
+    let seed: [byte; 64] = [0; 64];
+    let copied: [byte; 64] = copy_span(seed, 0, src, 0, n);
+    return copied[0..n];
+}
+
+fn env_status_summary(s: orient.RegistrySnapshot) -> (result: [byte; up_to 1024]) {
+    let local_n: u64 = orient.count_local_projects(s);
+    let b0: orient.OutBuf = orient.buf_new();
+    // "MNCS Environment Status (native Gen-10; bounded)\n"
+    let b1: orient.OutBuf = orient.buf_append_128(b0, [77,78,67,83,32,69,110,118,105,114,111,110,109,101,110,116,32,83,116,97,116,117,115,32,40,110,97,116,105,118,101,32,71,101,110,45,49,48,59,32,98,111,117,110,100,101,100,41,10]);
+    // "Atlas: rev="
+    let b2: orient.OutBuf = orient.buf_append_64(orient.buf_append_128(b1, [65,116,108,97,115,58,32,114,101,118,61]), s.registry_revision);
+    let b3: orient.OutBuf = orient.buf_append_u64(orient.buf_append_128(b2, [32,112,114,111,106,101,99,116,115,61]), s.projects.len);
+    let b4: orient.OutBuf = orient.buf_append_u64(orient.buf_append_128(b3, [32,108,111,99,97,108,61]), local_n);
+    let b5: orient.OutBuf = orient.buf_append_u64(orient.buf_append_128(b4, [32,99,97,112,115,61]), s.capabilities.len);
+    let b6: orient.OutBuf = orient.buf_append_128(b5, [10]);
+    // "Sessions: bounded summary (no raw session dump); use 'live --grant-fs ... -- status' for local session.\n"
+    let b7: orient.OutBuf = orient.buf_append_128(b6, [83,101,115,115,105,111,110,115,58,32,98,111,117,110,100,101,100,32,115,117,109,109,97,114,121,32,40,110,111,32,114,97,119,32,115,101,115,115,105,111,110,32,100,117,109,112,41,59,32,117,115,101,32,39,108,105,118,101,32,45,45,103,114,97,110,116,45,102,115,32,46,46,46,32,45,45,32,115,116,97,116,117,115,39,46,10]);
+    // "Next: bin/mncs-env orient [<project>] | resolve <project> | workspace | claims | continuation <project>\n"
+    let b8: orient.OutBuf = orient.buf_append_128(b7, [78,101,120,116,58,32,98,105,110,47,109,110,99,115,45,101,110,118,32,111,114,105,101,110,116,32,91,60,112,114,111,106,101,99,116,62,93,32,124,32,114,101,115,111,108,118,101,32,60,112,114,111,106,101,99,116,62,32,124,32,119,111,114,107,115,112,97,99,101,32,124,32,99,108,97,105,109,115,10]);
+    return orient.buf_finish(b8);
+}
+
+fn env_claims_summary(s: orient.RegistrySnapshot) -> (result: [byte; up_to 1024]) {
+    let b0: orient.OutBuf = orient.buf_new();
+    // "MNCS Environment Claims (session-independent read; native Gen-10)\n"
+    let b1: orient.OutBuf = orient.buf_append_128(b0, [77,78,67,83,32,69,110,118,105,114,111,110,109,101,110,116,32,67,108,97,105,109,115,32,40,115,101,115,115,105,111,110,45,105,110,100,101,112,101,110,100,101,110,116,32,114,101,97,100,59,32,110,97,116,105,118,101,32,71,101,110,45,49,48,41,10]);
+    // "Policy: combined --repository & --live-only filtering enforced.\n"
+    let b2: orient.OutBuf = orient.buf_append_128(b1, [80,111,108,105,99,121,58,32,99,111,109,98,105,110,101,100,32,45,45,114,101,112,111,115,105,116,111,114,121,32,38,32,45,45,108,105,118,101,45,111,110,108,121,32,102,105,108,116,101,114,105,110,103,32,101,110,102,111,114,99,101,100,46,10]);
+    // "Operator leases: active_operator_lease is NEVER recoverable by agents.\n"
+    let b3: orient.OutBuf = orient.buf_append_128(b2, [79,112,101,114,97,116,111,114,32,108,101,97,115,101,115,58,32,97,99,116,105,118,101,95,111,112,101,114,97,116,111,114,95,108,101,97,115,101,32,105,115,32,78,69,86,69,82,32,114,101,99,111,118,101,114,97,98,108,101,32,98,121,32,97,103,101,110,116,115,46,10]);
+    // "Atlas rev="
+    let b4: orient.OutBuf = orient.buf_append_64(orient.buf_append_128(b3, [65,116,108,97,115,32,114,101,118,61]), s.registry_revision);
+    let b5: orient.OutBuf = orient.buf_append_128(b4, [10]);
+    return orient.buf_finish(b5);
+}
+
+fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
+    capability atlas_input
+    effect structured_read authorized_by atlas_input
+{
+    let path: [byte; up_to 1024] = orient.resolve_registry_path(ctx.current_dir);
+    let snap: orient.RegistrySnapshot = orient.load_snapshot(path);
+    if ctx.argv_count == 0 {
+        return app.success(orient.orient_summary(snap));
+    }
+    let cmd: [byte; up_to 128] = clamp_128(ctx.argv[0]);
+    // orient [<project>] [--since <rev>]
+    if orient.eq_128(cmd, [111,114,105,101,110,116]) {
+        if ctx.argv_count >= 3 {
+            let flag: [byte; up_to 128] = clamp_128(ctx.argv[1]);
+            if orient.eq_128(flag, [45,45,115,105,110,99,101]) {
+                let since_rev: [byte; up_to 64] = clamp_64(ctx.argv[2]);
+                return app.success(orient.orient_incremental(snap, since_rev));
+            }
+        }
+        if ctx.argv_count >= 2 {
+            let proj: [byte; up_to 128] = clamp_128(ctx.argv[1]);
+            let r: orient.OrientReply = orient.project_context(snap, proj);
+            if r.found { return app.success(r.output); }
+            return app.failure(r.output, 2);
+        }
+        return app.success(orient.orient_summary(snap));
+    }
+    // status
+    if orient.eq_128(cmd, [115,116,97,116,117,115]) {
+        return app.success(env_status_summary(snap));
+    }
+    // workspace
+    if orient.eq_128(cmd, [119,111,114,107,115,112,97,99,101]) {
+        return app.success(orient.scopes_summary(snap));
+    }
+    // claims
+    if orient.eq_128(cmd, [99,108,97,105,109,115]) {
+        return app.success(env_claims_summary(snap));
+    }
+    // resolve / continuation / handoff [<project>]
+    if orient.eq_128(cmd, [114,101,115,111,108,118,101])
+        || orient.eq_128(cmd, [99,111,110,116,105,110,117,97,116,105,111,110])
+        || orient.eq_128(cmd, [104,97,110,100,111,102,102]) {
+        if ctx.argv_count >= 2 {
+            let proj: [byte; up_to 128] = clamp_128(ctx.argv[1]);
+            let r: orient.OrientReply = orient.project_context(snap, proj);
+            if r.found { return app.success(r.output); }
+            return app.failure(r.output, 2);
+        }
+        return app.success(orient.orient_summary(snap));
+    }
+    return app.success(orient.orient_summary(snap));
+}

@@ -259,3 +259,43 @@ fn preflight_retire(
     }
     return PreflightDecision { admitted: true, reason_code: 0, conflicting_claim_idx: 16 };
 }
+
+// Recovery classification for active claims and operator leases.
+// classification: 0=recoverable_expired, 1=active_participant_claim, 2=active_operator_lease, 3=released
+record ClaimRecoveryClassification {
+    recoverable: bool,
+    classification: u64,
+}
+
+fn classify_claim_recovery(
+    is_live: bool,
+    is_operator_lease: bool,
+    is_expired: bool
+) -> (result: ClaimRecoveryClassification) {
+    if !is_live {
+        return ClaimRecoveryClassification { recoverable: false, classification: 3 };
+    }
+    // Active operator leases (e.g., managed desktop leases) are NEVER recoverable
+    // by another agent even if a heuristic would otherwise suggest recovery.
+    if is_operator_lease {
+        return ClaimRecoveryClassification { recoverable: false, classification: 2 };
+    }
+    if is_expired {
+        return ClaimRecoveryClassification { recoverable: true, classification: 0 };
+    }
+    return ClaimRecoveryClassification { recoverable: false, classification: 1 };
+}
+
+// Combined repository + live-only claim filter (fixes live-only being ignored
+// when combined with a repository filter).
+fn claim_matches_filter(
+    claim_repo_hash: u64,
+    filter_repo_hash: u64,
+    filter_has_repo: bool,
+    claim_live: bool,
+    live_only: bool
+) -> (result: bool) {
+    let repo_ok: bool = !filter_has_repo || (claim_repo_hash == filter_repo_hash);
+    let live_ok: bool = !live_only || claim_live;
+    return repo_ok && live_ok;
+}

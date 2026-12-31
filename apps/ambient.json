@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.environment.ambient",
+  "profile": "0.19",
+  "source": "../programs/mncs_env_ambient.mncs",
+  "module": "mncs.environment.ambient_cli.v1",
+  "entry_function": "main",
+  "required_capabilities": ["atlas_input"],
+  "environment_keys": [],
+  "libraries": ["../src"]
+}

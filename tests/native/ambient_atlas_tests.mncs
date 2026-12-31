@@ -1,0 +1,48 @@
+mncs 0.19;
+
+module mncs.environment.tests.ambient_atlas;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.environment.ambience.v1 as amb;
+use mncs.environment.claims.v1 as clm;
+
+test ambient_atlas_freshness_invalidation() -> (result: TestResult) {
+    let unchanged: amb.AmbientAtlasFreshness = amb.evaluate_atlas_freshness(false, false, false, false, false, false);
+    let claim_upd: amb.AmbientAtlasFreshness = amb.evaluate_atlas_freshness(false, true, false, false, false, false);
+    let dep_upd: amb.AmbientAtlasFreshness = amb.evaluate_atlas_freshness(false, false, true, false, true, false);
+    let full_rev: amb.AmbientAtlasFreshness = amb.evaluate_atlas_freshness(true, false, false, false, false, false);
+    let full_gen: amb.AmbientAtlasFreshness = amb.evaluate_atlas_freshness(false, false, false, true, false, false);
+    let ok1: bool = unchanged.state == 0 && !unchanged.reconcile_required && unchanged.reason_bits == 0;
+    let ok2: bool = claim_upd.state == 1 && claim_upd.reconcile_required && claim_upd.reason_bits == 2;
+    let ok3: bool = dep_upd.state == 1 && dep_upd.reconcile_required && dep_upd.reason_bits == 20;
+    let ok4: bool = full_rev.state == 2 && full_gen.state == 2;
+    return from_assertion(equals_bool(true, ok1 && ok2 && ok3 && ok4, 97101));
+}
+
+test operator_lease_never_recoverable_negative_control() -> (result: TestResult) {
+    // Active operator lease MUST NEVER be classified as recoverable even if expired flag is set.
+    let op_active: clm.ClaimRecoveryClassification = clm.classify_claim_recovery(true, true, false);
+    let op_expired_flag: clm.ClaimRecoveryClassification = clm.classify_claim_recovery(true, true, true);
+    let agent_expired: clm.ClaimRecoveryClassification = clm.classify_claim_recovery(true, false, true);
+    let agent_active: clm.ClaimRecoveryClassification = clm.classify_claim_recovery(true, false, false);
+    let released: clm.ClaimRecoveryClassification = clm.classify_claim_recovery(false, false, true);
+    let ok: bool = !op_active.recoverable && op_active.classification == 2
+        && !op_expired_flag.recoverable && op_expired_flag.classification == 2
+        && agent_expired.recoverable && agent_expired.classification == 0
+        && !agent_active.recoverable && agent_active.classification == 1
+        && !released.recoverable && released.classification == 3;
+    return from_assertion(equals_bool(true, ok, 97102));
+}
+
+test combined_repository_and_live_only_claim_filtering() -> (result: TestResult) {
+    // Combined --repository + --live-only must reject non-live claims in the matching repo!
+    let match_live: bool = clm.claim_matches_filter(42, 42, true, true, true);
+    let reject_dead_same_repo: bool = clm.claim_matches_filter(42, 42, true, false, true);
+    let reject_live_other_repo: bool = clm.claim_matches_filter(99, 42, true, true, true);
+    let allow_dead_without_live_only: bool = clm.claim_matches_filter(42, 42, true, false, false);
+    let allow_any_repo_live_only: bool = clm.claim_matches_filter(99, 0, false, true, true);
+    let ok: bool = match_live && !reject_dead_same_repo && !reject_live_other_repo
+        && allow_dead_without_live_only && allow_any_repo_live_only;
+    return from_assertion(equals_bool(true, ok, 97103));
+}
