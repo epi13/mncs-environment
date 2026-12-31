@@ -409,6 +409,24 @@
           ],
           "timeout_seconds": 900
         }
+      },
+      {
+        "test": "orientation-help-tests",
+        "covers": [
+          "environment-capabilities"
+        ],
+        "obligation": "self",
+        "command": {
+          "argv": [
+            "bin/mncs-env",
+            "orientation-help-tests",
+            "--step-budget",
+            "128000000",
+            "--format",
+            "json"
+          ],
+          "timeout_seconds": 900
+        }
       }
     ]
   },

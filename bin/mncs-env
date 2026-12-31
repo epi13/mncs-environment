@@ -5,6 +5,50 @@
   "step_budget": 2000000,
   "inspect_arguments": 1,
   "routes": {
+    "help": {
+      "program": "@self",
+      "skip": 0,
+      "default_paths": {
+        "MNCS_NATIVE_APPLICATION_CACHE_DIR": {
+          "relative": "../../.mncs/cache"
+        }
+      },
+      "prefix": [
+        "run-app",
+        {
+          "relative": "../apps/help.json"
+        },
+        "--step-budget",
+        "10000000",
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--"
+      ]
+    },
+    "orientation-help-tests": {
+      "program": "@self",
+      "skip": 1,
+      "prefix": [
+        "test",
+        {
+          "relative": "../tests/native/orientation_help_tests.mncs"
+        },
+        "--library",
+        {
+          "relative": "../applications"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-stdlib/library"
+        },
+        "--library",
+        {
+          "relative": "../../mncs-test/native"
+        }
+      ]
+    },
     "ambience-tests": {
       "program": "@self",
       "skip": 1,
@@ -153,7 +197,8 @@
         },
         "--library",
         {
-          "relative": "../../mncs-platform/src"
+          "relative": "../../mncs-platform/src",
+          "override_env": "MNCS_PLATFORM_SRC"
         },
         "--library",
         {
@@ -187,7 +232,8 @@
         },
         "--library",
         {
-          "relative": "../../mncs-platform/src"
+          "relative": "../../mncs-platform/src",
+          "override_env": "MNCS_PLATFORM_SRC"
         },
         "--library",
         {
@@ -301,7 +347,8 @@
         },
         "--library",
         {
-          "relative": "../../mncs-atlas/src"
+          "relative": "../../mncs-atlas/src",
+          "override_env": "MNCS_ATLAS_SRC"
         },
         "--library",
         {
@@ -313,7 +360,8 @@
         },
         "--library",
         {
-          "relative": "../../mncs-platform/src"
+          "relative": "../../mncs-platform/src",
+          "override_env": "MNCS_PLATFORM_SRC"
         },
         "--library",
         {

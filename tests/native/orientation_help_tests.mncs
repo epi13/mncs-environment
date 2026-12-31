@@ -1,0 +1,44 @@
+mncs 0.19;
+
+module mncs.environment.tests.orientation_help;
+
+use mncs.test.assertions;
+use mncs.test.suite;
+use mncs.std.application.v1 as app;
+use environment.launcher as launcher;
+
+fn empty_ctx() -> (result: app.ApplicationContext) {
+    return app.ApplicationContext {
+        application_identity: [0; 32],
+        argv: [],
+        argv_count: 0,
+        environment: [],
+        environment_count: 0,
+        current_dir: [],
+        stdin: []
+    };
+}
+
+fn one_arg_ctx(arg: [byte; up_to 1024]) -> (result: app.ApplicationContext) {
+    return app.ApplicationContext {
+        application_identity: [0; 32],
+        argv: [arg],
+        argv_count: 1,
+        environment: [],
+        environment_count: 0,
+        current_dir: [],
+        stdin: []
+    };
+}
+
+test launcher_routes_help_zero_args_and_rejects_unknown() -> (result: TestResult) {
+    let r_empty: app.ApplicationExit = launcher.main(empty_ctx());
+    let r_help: app.ApplicationExit = launcher.main(one_arg_ctx([45,45,104,101,108,112]));
+    let r_orient: app.ApplicationExit = launcher.main(one_arg_ctx([111,114,105,101,110,116]));
+    let r_live: app.ApplicationExit = launcher.main(one_arg_ctx([108,105,118,101]));
+    let r_bad: app.ApplicationExit = launcher.main(one_arg_ctx([98,111,103,117,115]));
+    let ok1: bool = r_empty.exit_code == 0 && r_empty.stdout.len == 4;
+    let ok2: bool = r_help.exit_code == 0 && r_orient.exit_code == 0 && r_live.exit_code == 0;
+    let ok3: bool = r_bad.exit_code == 2 && r_bad.stdout.len == 0 && r_bad.stderr.len > 20;
+    return from_assertion(equals_bool(true, ok1 && ok2 && ok3, 99101));
+}

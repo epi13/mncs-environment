@@ -92,6 +92,16 @@ manifest schema at 43a8794 lacks this field.
 
 ## First contact
 
+For immediate, bounded ecosystem orientation (architecture principles, native Gen-10 `mncs-language` conventions, repository roles, dependencies, reverse dependents, capabilities, and architectural decisions — including non-Git local projects such as `mncs-alpine`), run the native Atlas CLI from the workspace root or `mncs-atlas`:
+
+```bash
+mncs-atlas orient
+mncs-atlas context <project>
+mncs-atlas owner <capability>
+mncs-atlas related <project>
+mncs-atlas decisions <project>
+```
+
 MNCS is a family of services; Environment composes their project-scoped working
 context, authority and durable sessions. In an authenticated Control/MCP client,
 use `mncs_environment` with your `project` and `operation: continuation` to find

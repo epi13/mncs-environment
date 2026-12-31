@@ -1,0 +1,11 @@
+{
+  "schema_version": "mncs.native-application/1",
+  "application_identity": "mncs.environment.help",
+  "source": "../programs/mncs_env_help.mncs",
+  "module": "mncs.environment.help_cli.v1",
+  "entry_function": "main",
+  "profile": "0.19",
+  "libraries": [],
+  "environment_keys": [],
+  "required_capabilities": []
+}

@@ -102,12 +102,13 @@ jobs:
           mkdir -p "$root/store"
           libs=(--library src --library native --library ../mncs-platform/src --library ../mncs-stdlib/library --library ../mncs-test/native)
           if bin/mncs-env unknown; then exit 1; fi
+          bin/mncs-env --help </dev/null | grep -Fq "MNCS Environment"
           mkdir -p target/receipts
           while read -ra cmd; do
             "${cmd[@]}" </dev/null > "target/receipts/${cmd[1]}.json"
           done < <(jq -r '.contracts.tests[].command.argv|@tsv' .mncs/project.json)
-          test "$(find tests/native -name '*.mncs' | wc -l)" -eq 10
-          jq -se 'length==10 and ([.[].summary.passed]|add)==48 and all(.[];.verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*.json
+          test "$(find tests/native -name '*.mncs' | wc -l)" -eq 11
+          jq -se 'length==11 and ([.[].summary.passed]|add)==49 and all(.[];.verdict=="PASS" and .execution.fallback==false and .execution.host_subprocesses==0 and .summary.passed==.selection.available_test_count)' target/receipts/*.json
           # Exercise the plain CLI in a separate, disposable workspace.
           mkdir "$root/plain"
           printf '{}' > "$root/plain/project.json"
