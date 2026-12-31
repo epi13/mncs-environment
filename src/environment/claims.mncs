@@ -12,6 +12,8 @@ mncs 0.19;
 //   ownership cleanly without losing continuity.
 module mncs.environment.claims.v1;
 
+use mncs.std.encoding.v1 as enc;
+
 record WorkspaceClaim {
     active: bool,
     repo_hash: u64,
@@ -358,4 +360,23 @@ fn preflight_delegate(table: ClaimTable, scope: RepositoryScope, generation: u64
     }
     if conflict < 16 { return PreflightDecision { ..denied, reason_code: 2, conflicting_claim_idx: conflict }; }
     return PreflightDecision { admitted: true, reason_code: 0, conflicting_claim_idx: 16 };
+}
+
+// One immutable repository delta per private owner generation. Its
+// nonexclusive repository scope and zero checkout are fixed by the tag.
+// Compare all 64 bytes, including the predecessor Store revision.
+fn lease_record(scope: RepositoryScope, store_generation: u64, index: u64,
+    version: u64, expires: i64) -> (result: [byte; up_to 64]) {
+    if index >= 16 || version == 0 || expires <= 0 || store_generation == 0
+        || store_generation == 18446744073709551615 || !scope_current(scope,scope.generation) { return []; }
+    let tag: [byte;8] = [77,78,67,83,82,76,48,49];
+    let zero: [byte;64] = [0;64];
+    let a: [byte;64] = copy_span(zero,0,tag,0,8);
+    let b: [byte;64] = copy_span(a,8,enc.encode_u64(scope.repository),0,8);
+    let c: [byte;64] = copy_span(b,16,enc.encode_u64(scope.session),0,8);
+    let d: [byte;64] = copy_span(c,24,enc.encode_u64(scope.generation),0,8);
+    let e: [byte;64] = copy_span(d,32,enc.encode_u64(store_generation),0,8);
+    let f: [byte;64] = copy_span(e,40,enc.encode_u64(index),0,8);
+    let g: [byte;64] = copy_span(f,48,enc.encode_u64(version),0,8);
+    return copy_span(g,56,enc.encode_u64(expires as u64),0,8);
 }

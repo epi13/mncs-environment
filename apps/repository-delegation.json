@@ -12,6 +12,7 @@
   "environment_keys": [],
   "required_capabilities": [
     "claim_owner",
-    "service_clock"
+    "service_clock",
+    "fs_root"
   ]
 }

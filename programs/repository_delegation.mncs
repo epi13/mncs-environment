@@ -5,49 +5,47 @@ use mncs.environment.claims.v1 as claims;
 use mncs.std.application.v1 as app;
 use mncs.std.byte_writer.v1 as bw;
 
-// Only the authenticated claim owner supplies this projection. No CLI
-// argument or workload frame supplies repository, actor or rights.
-record Projection {
-    table: claims.ClaimTable, scope: claims.RepositoryScope,
-    observed_ms: u64, store_generation: u64, authority_generation: u64,
-    expires_ms: i64, index: u64, lease_generation: u64
-}
+use mncs.environment.claim_store.v1 as store;
 
 fn refused() -> (result: app.ApplicationExit) {
     return app.failure([114,101,112,111,115,105,116,111,114,121,32,100,101,108,101,103,97,116,105,111,110,32,117,110,97,118,97,105,108,97,98,108,101,10],4);
 }
 
 fn main(ctx: app.ApplicationContext) -> (result: app.ApplicationExit)
-    capability claim_owner capability service_clock
+    capability claim_owner capability service_clock capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
     effect structured_read authorized_by claim_owner
     effect clock_read authorized_by service_clock
 {
     if !app.context_is_bounded(ctx) || ctx.argv_count != 1 || ctx.stdin.len != 0 { return refused(); }
-    let p: Projection = structured_read([99,108,97,105,109,115,46,106,115,111,110],[109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,114,101,112,111,115,105,116,111,114,121,45,100,101,108,101,103,97,116,105,111,110,47,49]);
+    let p: store.Projection = structured_read([99,108,97,105,109,115,46,106,115,111,110],[109,110,99,115,46,101,110,118,105,114,111,110,109,101,110,116,46,114,101,112,111,115,105,116,111,114,121,45,100,101,108,101,103,97,116,105,111,110,47,49]);
     let ms: u64 = clock_read();
-    if ms > 9223372036854775807 || ms < p.observed_ms || ms -% p.observed_ms > 5000
-        || p.store_generation == 0 || p.store_generation == 18446744073709551615 { return refused(); }
-    let now: i64 = ms as i64;
-    let store: bw.ByteWriter = bw.put_u64(bw.append(bw.open(),[123,34,115,116,111,114,101,95,103,101,110,101,114,97,116,105,111,110,34,58]),p.store_generation);
-    let repo: bw.ByteWriter = bw.put_u64(bw.append(store,[44,34,114,101,112,111,115,105,116,111,114,121,34,58]),p.scope.repository);
+    if ctx.argv[0] == [114,101,108,101,97,115,101] {
+        if !store.release(p,ms) { return refused(); }
+        return app.success([123,34,111,112,101,114,97,116,105,111,110,34,58,34,114,101,108,101,97,115,101,100,34,125,10]);
+    }
+    let acquire: bool = ctx.argv[0] == [97,99,113,117,105,114,101];
+    if !acquire && ctx.argv[0] != [100,101,108,101,103,97,116,101] { return refused(); }
+    let resolved: claims.AcquireResult = store.resolve(p,ms,acquire);
+    if !resolved.ok { return refused(); }
+    let revision: bw.ByteWriter = bw.put_u64(bw.append(bw.open(),[123,34,115,116,111,114,101,95,103,101,110,101,114,97,116,105,111,110,34,58]),p.store_generation + 1);
+    let repo: bw.ByteWriter = bw.put_u64(bw.append(revision,[44,34,114,101,112,111,115,105,116,111,114,121,34,58]),p.scope.repository);
     let session: bw.ByteWriter = bw.put_u64(bw.append(repo,[44,34,115,101,115,115,105,111,110,34,58]),p.scope.session);
     let rights: bw.ByteWriter = bw.put_u64(bw.append(session,[44,34,97,117,116,104,111,114,105,116,121,95,103,101,110,101,114,97,116,105,111,110,34,58]),p.authority_generation);
-    if ctx.argv[0] == [97,99,113,117,105,114,101] {
-        let r: claims.AcquireResult = claims.acquire_repository(p.table,p.scope,p.authority_generation,p.expires_ms,now);
-        if !r.ok { return refused(); }
+    if acquire {
+        let r: claims.AcquireResult = resolved;
         let c: claims.WorkspaceClaim = r.table.entries[r.claim_idx];
-        let idx: bw.ByteWriter = bw.put_u64(bw.append(rights,[44,34,111,112,101,114,97,116,105,111,110,34,58,34,112,114,111,112,111,115,101,34,44,34,115,99,111,112,101,95,107,105,110,100,34,58,49,44,34,99,104,101,99,107,111,117,116,95,104,97,115,104,34,58,48,44,34,101,120,99,108,117,115,105,118,101,34,58,102,97,108,115,101,44,34,105,110,100,101,120,34,58]),r.claim_idx);
+        let idx: bw.ByteWriter = bw.put_u64(bw.append(rights,[44,34,111,112,101,114,97,116,105,111,110,34,58,34,97,99,113,117,105,114,101,100,34,44,34,115,99,111,112,101,95,107,105,110,100,34,58,49,44,34,99,104,101,99,107,111,117,116,95,104,97,115,104,34,58,48,44,34,101,120,99,108,117,115,105,118,101,34,58,102,97,108,115,101,44,34,105,110,100,101,120,34,58]),r.claim_idx);
         let gen: bw.ByteWriter = bw.put_u64(bw.append(idx,[44,34,108,101,97,115,101,95,103,101,110,101,114,97,116,105,111,110,34,58]),c.generation);
         let expires: bw.ByteWriter = bw.put_u64(bw.append(gen,[44,34,101,120,112,105,114,101,115,95,97,116,95,109,115,34,58]),c.expires_at_ms as u64);
         if !expires.ok { return refused(); }
         return app.success(bw.finish(bw.append(expires,[125,10])));
     }
-    if ctx.argv[0] != [100,101,108,101,103,97,116,101] { return refused(); }
-    let d: claims.PreflightDecision = claims.preflight_delegate(p.table,p.scope,p.authority_generation,p.index,p.lease_generation,now);
-    if !d.admitted { return refused(); }
     let idx: bw.ByteWriter = bw.put_u64(bw.append(rights,[44,34,111,112,101,114,97,116,105,111,110,34,58,34,100,101,108,101,103,97,116,101,34,44,34,105,110,100,101,120,34,58]),p.index);
     let gen: bw.ByteWriter = bw.put_u64(bw.append(idx,[44,34,108,101,97,115,101,95,103,101,110,101,114,97,116,105,111,110,34,58]),p.lease_generation);
-    let end: bw.ByteWriter = bw.put_u64(bw.append(gen,[44,34,101,120,112,105,114,101,115,95,97,116,95,109,115,34,58]),p.table.entries[p.index].expires_at_ms as u64);
+    let end: bw.ByteWriter = bw.put_u64(bw.append(gen,[44,34,101,120,112,105,114,101,115,95,97,116,95,109,115,34,58]),resolved.table.entries[p.index].expires_at_ms as u64);
     if !end.ok { return refused(); }
     return app.success(bw.finish(bw.append(end,[125,10])));
 }

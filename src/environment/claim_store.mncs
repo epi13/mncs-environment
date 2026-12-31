@@ -1,0 +1,90 @@
+mncs 0.19;
+module mncs.environment.claim_store.v1;
+
+use mncs.environment.claims.v1 as claims;
+use mncs.platform.fs_durable.v1 as fs;
+
+// The owner grants the same private directory for every operation at a
+// Store generation. The snapshot is the unmodified predecessor table.
+// Neither the transport client nor a workload may choose the root or table.
+record Projection {
+    table: claims.ClaimTable, scope: claims.RepositoryScope,
+    observed_ms: u64, store_generation: u64, authority_generation: u64,
+    expires_ms: i64, index: u64, lease_generation: u64
+}
+
+fn fresh(p: Projection, ms: u64) -> (result: bool) {
+    return ms <= 9223372036854775807 && ms >= p.observed_ms && ms -% p.observed_ms <= 5000
+        && p.store_generation > 0 && p.store_generation < 18446744073709551615
+        && claims.scope_current(p.scope,p.authority_generation);
+}
+
+// Never interpret a truncated record or a matching prefix as a commit.
+// Recovery repeats the barrier, including after an uncertain first write.
+fn matches(name: [byte; up_to 64], value: [byte; up_to 64]) -> (result: bool)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if value.len == 0 { return false; }
+    let i: u64 = fs.fs_find_entry(name);
+    if i >= 1024 { return false; }
+    if fs_entry_kind_at(i) != 0 || fs_entry_size_at(i) != value.len { return false; }
+    if fs_sync_at(i) != 1 { return false; }
+    return fs_read_bytes_at(i,0,value.len) == value;
+}
+
+fn publish(name: [byte; up_to 64], value: [byte; up_to 64]) -> (result: bool)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    if value.len == 0 || fs.fs_find_entry(name) < 1024 { return false; }
+    let receipt: fs.DurableOpReceipt = fs.fs_durable_create(name,value);
+    return receipt.status == 0 && receipt.sync_barriers == 1 && receipt.verified_readback;
+}
+
+fn open_generation() -> (result: bool)
+    capability fs_root effect fs_list authorized_by fs_root
+{
+    return fs.fs_find_entry([114,101,108,101,97,115,101,100]) == 1024;
+}
+
+// Reapply the exact delta against the current owner projection. Recheck
+// conflicts and the chosen slot on every reopen. Only acquire may write.
+fn resolve(p: Projection, ms: u64, acquire: bool) -> (result: claims.AcquireResult)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let no: claims.AcquireResult = claims.AcquireResult { ok: false, table: p.table, claim_idx: 16, conflict_idx: 16 };
+    if !fresh(p,ms) || !open_generation() { return no; }
+    let r: claims.AcquireResult = claims.acquire_repository(p.table,p.scope,p.authority_generation,p.expires_ms,ms as i64);
+    if !r.ok || r.claim_idx != p.index { return no; }
+    let c: claims.WorkspaceClaim = r.table.entries[r.claim_idx];
+    if c.generation != p.lease_generation { return no; }
+    let row: [byte; up_to 64] = claims.lease_record(p.scope,p.store_generation,r.claim_idx,c.generation,c.expires_at_ms);
+    let name: [byte; up_to 64] = [114,101,112,111,115,105,116,111,114,121,46,108,101,97,115,101];
+    if acquire {
+        if !publish(name,row) { return no; }
+    }
+    if !matches(name,row) || !open_generation() { return no; }
+    let d: claims.PreflightDecision = claims.preflight_delegate(r.table,p.scope,p.authority_generation,r.claim_idx,c.generation,ms as i64);
+    if !d.admitted { return no; }
+    return r;
+}
+
+fn release(p: Projection, ms: u64) -> (result: bool)
+    capability fs_root
+    effect fs_list authorized_by fs_root
+    effect fs_read authorized_by fs_root
+    effect fs_write authorized_by fs_root
+{
+    let held: claims.AcquireResult = resolve(p,ms,false);
+    if !held.ok { return false; }
+    let row: [byte; up_to 64] = claims.lease_record(p.scope,p.store_generation,p.index,p.lease_generation,p.expires_ms);
+    return publish([114,101,108,101,97,115,101,100],row);
+}

@@ -97,7 +97,12 @@ fn repository_delegation_checks() -> (result: bool) {
     let locked: claims.RepositoryScope = claims.RepositoryScope { ..s, protected_repo: true };
     let foreign: claims.AcquireResult = claims.acquire_claim(local.table,42,13,2,true,77,100,11);
     let other: claims.RepositoryScope = claims.RepositoryScope { ..s, repository: 43 };
-    return local.ok && r.ok && r.claim_idx == 1 && lease.admitted
+    let row: [byte; up_to 64] = claims.lease_record(s,12,1,1,90);
+    return row.len == 64 && row != claims.lease_record(s,13,1,1,90)
+        && row != claims.lease_record(s,12,1,2,90) && row != claims.lease_record(s,12,1,1,91)
+        && row != claims.lease_record(stale,12,1,1,90) && row != claims.lease_record(other,12,1,1,90)
+        && claims.lease_record(locked,12,1,1,90).len == 0 && claims.lease_record(s,12,16,1,90).len == 0
+        && claims.lease_record(s,0,1,1,90).len == 0 && local.ok && r.ok && r.claim_idx == 1 && lease.admitted
         && !claims.preflight_delegate(local.table,s,8,0,1,11).admitted
         && !claims.preflight_delegate(r.table,s,8,1,1,90).admitted
         && !claims.preflight_delegate(r.table,s,7,1,1,12).admitted
