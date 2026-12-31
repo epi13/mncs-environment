@@ -299,3 +299,63 @@ fn claim_matches_filter(
     let live_ok: bool = !live_only || claim_live;
     return repo_ok && live_ok;
 }
+
+// A caller requests a repository lease explicitly. This is a separate
+// transition, never a reinterpretation of a selected worktree or path.
+// The owner supplies the current rights snapshot and publishes the returned
+// table with the same Store generation fence as ordinary claim acquisition.
+record RepositoryScope {
+    repository: u64,
+    session: u64,
+    generation: u64,
+    writable: bool,
+    protected_repo: bool,
+    may_delegate: bool,
+    active: bool
+}
+
+fn scope_current(scope: RepositoryScope, generation: u64) -> (result: bool) {
+    return scope.repository != 0 && scope.session != 0 && scope.generation != 0
+        && scope.generation == generation && scope.writable && !scope.protected_repo
+        && scope.active && scope.may_delegate;
+}
+
+fn acquire_repository(table: ClaimTable, scope: RepositoryScope, generation: u64,
+    expires: i64, now: i64) -> (result: AcquireResult) {
+    let denied: AcquireResult = AcquireResult { ok: false, table: table, claim_idx: 16, conflict_idx: 16 };
+    if !scope_current(scope,generation) || table.count > 16 || now < 0 || expires <= now { return denied; }
+    // No duplicate live lease for one session. Other nonexclusive worktrees
+    // retain their exact scope. Never displace an existing exclusive lease.
+    iterate i over table.entries carrying conflict: u64 = 16 {
+        let c: WorkspaceClaim = table.entries[i];
+        let blocks: bool = c.exclusive || (c.scope_kind == 1 && c.owner_session_hash == scope.session);
+        next conflict = select(conflict == 16 && i < table.count && c.repo_hash == scope.repository
+            && claim_is_live(c,now) && blocks,i,conflict);
+    }
+    if conflict < 16 { return AcquireResult { ..denied, conflict_idx: conflict }; }
+    return acquire_claim(table,scope.repository,0,1,false,scope.session,expires,now);
+}
+
+// Delegate is a separate preflight. A local execution decision, a worktree
+// claim and an uncommitted acquisition proposal are not repository leases.
+// Read the indexed row from the committed snapshot on every effect.
+fn preflight_delegate(table: ClaimTable, scope: RepositoryScope, generation: u64,
+    index: u64, lease_generation: u64, now: i64) -> (result: PreflightDecision) {
+    let denied: PreflightDecision = PreflightDecision { admitted: false, reason_code: 1, conflicting_claim_idx: 16 };
+    if scope.generation != generation || generation == 0 {
+        return PreflightDecision { ..denied, reason_code: 4 };
+    }
+    if !scope_current(scope,generation) { return PreflightDecision { ..denied, reason_code: 3 }; }
+    if now < 0 || table.count > 16 || index >= table.count || lease_generation == 0 { return denied; }
+    let lease: WorkspaceClaim = table.entries[index];
+    if lease.generation != lease_generation { return PreflightDecision { ..denied, reason_code: 4 }; }
+    if !claim_is_live(lease,now) || lease.repo_hash != scope.repository
+        || lease.owner_session_hash != scope.session || lease.scope_kind != 1 { return denied; }
+    iterate i over table.entries carrying conflict: u64 = 16 {
+        let c: WorkspaceClaim = table.entries[i];
+        next conflict = select(i < table.count && i != index && conflict == 16 && claim_is_live(c,now)
+            && c.repo_hash == scope.repository && c.exclusive && c.owner_session_hash != scope.session,i,conflict);
+    }
+    if conflict < 16 { return PreflightDecision { ..denied, reason_code: 2, conflicting_claim_idx: conflict }; }
+    return PreflightDecision { admitted: true, reason_code: 0, conflicting_claim_idx: 16 };
+}
