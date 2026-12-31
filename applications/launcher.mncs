@@ -21,8 +21,9 @@ fn main(ctx: ApplicationContext) -> (result: ApplicationExit) {
     if same(cmd, [104,101,108,112]) || same(cmd, [45,45,104,101,108,112]) || same(cmd, [45,104]) {
         return app.success([104,101,108,112]);
     }
-    // orient / resolve / status / workspace / claims / continuation / handoff -> ambient
-    if same(cmd, [111,114,105,101,110,116])
+    // ambient / orient / resolve / status / workspace / claims / continuation / handoff -> ambient
+    if same(cmd, [97,109,98,105,101,110,116])
+        || same(cmd, [111,114,105,101,110,116])
         || same(cmd, [114,101,115,111,108,118,101])
         || same(cmd, [115,116,97,116,117,115])
         || same(cmd, [119,111,114,107,115,112,97,99,101])
